@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Real SQLite persistence for collections, manifests, transfers, tasks, leases, and agent metadata: forward migrations, constraints, savepoint-capable transactions, online backup, integrity check (`docs/design/STORAGE.md`).
+- Scheduler writes leases, fence generations, completions, and failures through to SQLite and can restore a session after restart.
+- Checkpoints and finalization fsync data before recording progress or renaming.
 - Contract v1 (`contracts/v1/contract.json`) with C++ (`dibyt/core/contracts.hpp`) and dashboard TypeScript implementations, cross-checked by tests: prefixed ULID identifiers, transfer and command state machines, wire error codes, RFC 3339 timestamps.
 - `docs/architecture/CONTRACTS.md` and a rewritten v1 `ARCHITECTURE.md`: components, deployment modes, trust boundaries, and Mermaid diagrams.
 - **Repository Documentation Foundation (Sprint 01):**

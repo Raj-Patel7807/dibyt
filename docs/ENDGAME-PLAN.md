@@ -3,8 +3,8 @@
 Status of the codebase as verified in Phase 00, and the phases that take it to a v1 release
 decision. Product direction and decisions: [decision.md](decision.md).
 
-**Overall status:** pre-alpha. Core libraries exist and are unit tested; there is no working
-networked transfer, no persistent storage, no running server, and no cloud control plane.
+**Overall status:** pre-alpha. Core libraries and durable local state exist and are tested; there is no working
+networked transfer, no running server, and no cloud control plane.
 
 ---
 
@@ -45,10 +45,10 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Frame codec (24-byte header, CRC32, 16 MiB cap) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
 | TCP socket wrapper, listener, frame send/recv | `libs/networking` | Partial | Loopback frame exchange tested; not used by any app |
 | Staging + SHA-256 verify + atomic rename | `libs/transfer/staging` | Implemented | `test_staging` |
-| Checkpoint stream (contiguous writes, flush) | `libs/transfer/checkpoint` | Partial | Writes are real; offsets persist only in the in-memory store |
-| Local metadata store | `libs/storage` | **Stub** | In-memory vectors; `execute()`/migrations/transactions are no-ops; no SQLite |
-| Lease scheduler (LPT, fencing) | `libs/scheduler` | Partial | In-memory only; lost on restart |
-| Transfer engine | `libs/transfer/engine` | Partial | Parallel *local directory* copy with verification; no network path |
+| Checkpoint stream | `libs/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
+| Local metadata store | `libs/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
+| Lease scheduler (LPT, fencing) | `libs/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`) |
+| Transfer engine | `libs/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
 | Retry classification / backoff | `libs/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `libs/observability` | Partial | In-process only; no `/metrics` endpoint |
 | Token auth, filesystem jail | `libs/security` | Partial | In-memory token set; no TLS; no wire handshake auth |
@@ -73,7 +73,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 |---|---|---|---|---|
 | 00 | Baseline, inventory, doc cleanup | — | This document; misleading claims removed; baseline recorded | Complete |
 | 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Complete |
-| 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Pending |
+| 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Complete |
 | 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Pending |
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Pending |
 | 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Pending |

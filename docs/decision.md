@@ -38,7 +38,7 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | ID | Decision | Status | Notes |
 |---|---|---|---|
 | ADR-0001 | Modular monolith (C++ libs + thin apps) | Accepted | Matches current tree (`libs/*`, `apps/*`). |
-| ADR-0002 | SQLite as local metadata/state store | Accepted, **not implemented** | `libs/storage` is an in-memory mock today; real SQLite is Phase 02. |
+| ADR-0002 | SQLite as local metadata/state store | Accepted, implemented (Phase 02) | See [design/STORAGE.md](design/STORAGE.md). |
 | ADR-0003 | Control plane (HTTP) / data plane (TCP) separation | Accepted | Extended by D-002 to cover the cloud control plane. |
 | ADR-0004 | Linux-first platform support | **Superseded in part** by D-004 | Recipients and publishers run the agent on their own machines. |
 | ADR-0005 | Immutable manifest snapshots | Accepted | A published collection is a fixed manifest; changes produce a new manifest. |
@@ -54,6 +54,8 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | D-009 | v1 has no NAT traversal or relay; hybrid transfers need a reachable source | Accepted (Phase 01) | Resolves U-001 for v1. Reachable means same LAN, public IP or port forward, or an always-on self-hosted host. The UI must say "source unreachable" instead of failing silently. |
 | D-010 | Data-plane auth: local access tokens (self-hosted), cloud-issued transfer grants validated by the publisher agent (hybrid) | Accepted (Phase 01) | No new crypto dependency. Grant mechanics in Phase 09. |
 | D-011 | `contracts/v1/contract.json` is the canonical cross-language contract | Accepted (Phase 01) | C++ and TypeScript mirrors are tested against it. |
+| D-013 | SQLite amalgamation fetched by CMake from a pinned URL with SHA3-256 verification, not vendored | Accepted (Phase 02) | Keeps the repo small; offline builds use `FETCHCONTENT_SOURCE_DIR_SQLITE3`. |
+| D-014 | `synchronous=FULL` + WAL, fsync data before committing offsets | Accepted (Phase 02) | Costs a sync per checkpoint (every 1 MiB by default) in exchange for crash-safe progress. |
 | D-012 | IDs are `<prefix>_<ULID>`; timestamps are RFC 3339 UTC with milliseconds | Accepted (Phase 01) | Time-ordered IDs give stable cursor pagination. IDs are never secrets. |
 
 ## 3. Conflicts with earlier documents

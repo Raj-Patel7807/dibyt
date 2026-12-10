@@ -11,8 +11,8 @@ accounts, devices, share links, transfer history, and remote controls. It stores
 file contents.
 
 > **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
-> atomic finalization, lease scheduler) are implemented and unit tested. Networked transfer, persistent
-> storage, the server daemon, the HTTP API, and the cloud control plane are **not implemented yet**.
+> atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
+> Networked transfer, the server daemon, the HTTP API, and the cloud control plane are **not implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -26,15 +26,16 @@ file contents.
 | Contract v1: IDs, transfer and command state machines, error codes ([spec](docs/architecture/CONTRACTS.md)) | Implemented in C++ and TypeScript, tested against `contracts/v1/contract.json` |
 | Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) | Implemented |
 | Staging with SHA-256 verification and atomic rename | Implemented |
+| Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
 | Parallel transfer engine | Local directory copy only (no network yet) |
 | TCP socket layer | Library only, loopback tested; not used by the apps |
-| Metadata storage | In-memory placeholder; real SQLite is planned |
 | `dibyt-server`, REST API, dashboard | Placeholders; no running HTTP or TCP service |
 | Cloud accounts, devices, share links, remote commands | Not started |
 
 ## Build and test
 
-Prerequisites: a C++20 compiler (GCC 12+ or Clang 14+), CMake 3.22+, Ninja or Make.
+Prerequisites: a C++20 compiler (GCC 12+ or Clang 14+), CMake 3.22+, Ninja or Make. The first
+configure downloads the pinned SQLite amalgamation (see [STORAGE.md](docs/design/STORAGE.md)).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDIBYT_BUILD_TESTS=ON
