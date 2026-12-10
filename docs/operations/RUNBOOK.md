@@ -1,5 +1,7 @@
 # Operational Runbook (Proposed) — Dibyt
 
+> **Implementation status:** this document describes the target design. Several parts (SQLite persistence, the running server and HTTP API, networked transfer) are not implemented yet. See [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) for what currently works.
+
 **Document Status:** Proposed Operational Runbook (Target Milestones: Sprints 14, 19)
 
 ---

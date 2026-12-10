@@ -1,5 +1,7 @@
 # Deployment & Self-Hosting Guide — Dibyt
 
+> **Implementation status:** this document describes the target design. Several parts (SQLite persistence, the running server and HTTP API, networked transfer) are not implemented yet. See [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) for what currently works.
+
 This guide covers deployment architectures, container workflows, systemd configuration, network boundaries, security hardening, and disaster recovery for Dibyt.
 
 ---

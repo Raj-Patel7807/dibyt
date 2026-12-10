@@ -1,6 +1,8 @@
 # System Architecture — Dibyt
 
-**Document Status:** Approved Architecture Specification (v0.1)
+> **Implementation status:** this document describes the target design. Several parts (SQLite persistence, the running server and HTTP API, networked transfer) are not implemented yet. See [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) for what currently works.
+
+**Document Status:** Design target (Architecture Specification (v0.1))
 
 ---
 

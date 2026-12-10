@@ -1,44 +1,32 @@
 # Production Readiness Checklist — Dibyt
 
-**Classification:** Developer Preview / Pre-Release Gate  
-**Target Release:** v0.1.0-dev  
-**Maintainer:** Raj Patel  
+**Verdict:** NOT READY. Dibyt is pre-alpha. Items are checked only with recorded evidence.
+Current status and evidence: [ENDGAME-PLAN.md](../ENDGAME-PLAN.md). The final gate is Phase 14.
 
----
+## 1. Quality
+- [x] C++20 build with `-Werror` passes (Phase 00 baseline, Linux/GCC 12).
+- [x] Unit tests pass: 15/15 `ctest` (Phase 00 baseline).
+- [ ] Networked integration and end-to-end transfer tests.
+- [ ] Windows and macOS builds verified in CI.
+- [ ] Measured network throughput (current benchmark is local disk copy only).
 
-## 1. Quality & Code Assurance Gate
+## 2. Security
+- [x] Constant-time token comparison helper and `FilesystemJail` path containment (unit tested).
+- [ ] Authenticated data-plane handshake.
+- [ ] TLS for data plane and control plane.
+- [ ] Rate limiting and request size limits on HTTP endpoints.
+- [ ] Threat model re-reviewed against the implemented system.
 
-- [x] **C++20 Compliance:** Pure ISO C++20 standard library with zero external runtime dependencies.
-- [x] **Unit & Regression Testing:** 14 unit test suites passing cleanly across all library modules (`libs/core`, `libs/manifest`, `libs/protocol`, `libs/networking`, `libs/storage`, `libs/transfer`, `libs/scheduler`, `libs/observability`, `libs/security`, `apps/dibyt-api`, `apps/dibyt-cli`).
-- [x] **Fault-Injection & Chaos Testing:** Bounded retry, chunk corruption quarantine, and simulated network disconnect recovery verified (`test_fault_injection`).
-- [x] **Benchmark Validation:** Reproducible throughput benchmark harness runs end-to-end multi-worker transfers with SHA-256 validation (`benchmark_runner`).
-- [x] **Compiler Diagnostics:** Built with high warning levels (`-Wall -Wextra -Wpedantic`), zero warnings as errors.
-- [x] **Clean Tree Hygiene:** No leftover object files, debug binaries, or temporary test artifacts in the repository.
+## 3. Operations
+- [ ] Durable SQLite state with migrations.
+- [ ] Running server daemon with `/health` endpoint.
+- [ ] Graceful shutdown (signal handling) with checkpoint flush.
+- [ ] Docker image and compose smoke test verified.
+- [ ] CI release job packages the correct binary paths.
 
----
-
-## 2. Security & Boundaries Gate
-
-- [x] **Zero Plaintext Secrets:** No credentials, private tokens, or sensitive API keys in code or Git history.
-- [x] **Constant-Time Token Comparison:** `dibyt::security::constant_time_equals` used for credential matching to prevent timing attacks.
-- [x] **Filesystem Jail Isolation:** Directory traversal vectors (`..`, symbolic links, root escapes) blocked by `FilesystemJail` and `sanitize_relative_path`.
-- [x] **Unprivileged Containers:** Docker image drops all Linux capabilities (`cap_drop: ALL`), enforces `no-new-privileges: true`, and executes as non-root user `dibyt` (UID 10001).
-- [x] **Network Port Separation:** Management plane (HTTP `8080`) is isolated from high-speed bulk data plane (TCP `9080`).
-
----
-
-## 3. Operational & Deployment Gate
-
-- [x] **Persistent Storage:** SQLite databases (`dibyt.db`), checkpoint streams, and data stores reside in dedicated volume mounts (`dibyt_data`).
-- [x] **Read-Only Configuration:** Daemon configuration mounted read-only (`:ro`) at runtime.
-- [x] **Health Check Endpoint:** Real HTTP health probe (`GET /health`) implemented in API router and Docker container definitions.
-- [x] **Graceful Shutdown:** SIGTERM handler coordinates in-flight chunk flush, lease relinquishment, and socket closure before daemon exit.
-- [x] **systemd Sandboxing:** Native Linux systemd service unit includes `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, and `MemoryDenyWriteExecute=true`.
-- [x] **Automated CI/CD:** GitHub Actions workflow verifies multi-stage builds, tests on every push/PR, and gates release tarballs and SHA-256 checksums on approved version tags (`v*.*.*`).
-
----
-
-## 4. Release Decision
-
-- [ ] **Enterprise Multi-Tenant Production Ready** (Blocked on production mTLS integration and multi-node clustering)
-- [x] **Developer Preview / Self-Hosted Single-Node Ready** (Approved for standalone Linux VPS or developer environments)
+## 4. Product
+- [ ] Remote fetch with pause/resume/cancel and crash recovery.
+- [ ] Self-hosted mode without a cloud account.
+- [ ] Cloud control plane (accounts, devices, metadata, commands) with no file bytes stored.
+- [ ] Share links and recipient downloads through the agent.
+- [ ] Dashboard showing real data and pending vs acknowledged command state.

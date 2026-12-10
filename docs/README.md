@@ -19,7 +19,7 @@ This documentation tree is structured to provide clear, actionable specification
 - [Integrity & Finalization](design/INTEGRITY.md) — SHA-256 validation pipelines, temporary file staging, and atomic directory commit.
 
 ### 3. Protocol Specification
-- [Binary Protocol Specification (Draft)](protocol/SPECIFICATION.md) — Wire framing, fixed headers, magic bytes, length boundaries, state machine, and error signaling.
+- [Binary Protocol Specification](protocol/PROTOCOL.md) — Wire framing (24-byte header), message types, and limits. Matches `libs/protocol`.
 
 ### 4. Development & Engineering Standards
 - [Development Standards & Guidelines](development/STANDARDS.md) — C++20 conventions, RAII invariants, memory boundaries, error handling, and test-first policy.
@@ -29,14 +29,14 @@ This documentation tree is structured to provide clear, actionable specification
 - [Security Threat Model](security/THREAT_MODEL.md) — Threat landscape, filesystem sandboxing, canonical path isolation, DoS mitigation, and security release gates.
 
 ### 6. Operations & Deployment
-- [Deployment Guide (Proposed)](deployment/DEPLOYMENT.md) — Standalone binaries, Docker containers, systemd service units, and network exposure policies.
+- [Self-Hosted Deployment Guide](deployment/SELF_HOSTED.md) — Containers, systemd, and network exposure (target design; not yet verified).
+- [Production Readiness Checklist](operations/PRODUCTION-READINESS-CHECKLIST.md) — Evidence-based release gate.
 - [Operational Runbook (Proposed)](operations/RUNBOOK.md) — Health diagnostics, troubleshooting procedures, backup/restore for SQLite databases, and metric scraping.
 
 ### 7. Planning & Decisions
-- [Roadmap (Sprints 01–20)](planning/ROADMAP.md) — Detailed engineering sprint breakdown and status tracking.
-- [Architecture Decision Records (ADRs)](decisions/README.md) — Consolidated architectural decisions:
-  - [01-ARCHITECTURE-DECISIONS.md](decisions/01-ARCHITECTURE-DECISIONS.md) (ADR-0001 through ADR-0005)
-  - [ADR Template](decisions/ADR-TEMPLATE.md)
+- [Endgame Plan](ENDGAME-PLAN.md) — Verified implementation inventory, baseline results, and phases with exit gates.
+- [Decision Log](decision.md) — Product direction, decision register, and unresolved decisions.
+- [ADR details](decisions/README.md) — Long-form rationale for earlier ADRs.
 
 ### 8. Legal & Rights
 - [Legal, Licensing, and Rights Inventory](LEGAL_AND_RIGHTS.md) — Rights breakdown between new Dibyt code and historical coursework assets.

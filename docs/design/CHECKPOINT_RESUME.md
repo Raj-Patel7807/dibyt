@@ -1,6 +1,8 @@
 # Checkpoint & Resume Design — Dibyt
 
-**Document Status:** Approved Design Specification (v0.1)
+> **Implementation status:** this document describes the target design. Several parts (SQLite persistence, the running server and HTTP API, networked transfer) are not implemented yet. See [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) for what currently works.
+
+**Document Status:** Design target (Design Specification (v0.1))
 
 ---
 
@@ -80,3 +82,33 @@ Under no circumstances is a partially downloaded file visible at its destination
    - If directory parents do not exist, they are created with restricted permissions before the rename.
 6. **Rejection:**
    - If the hash mismatches: the `.part` file is quarantined or unlinked, the SQLite task is reset to `PENDING` with an incremented failure count, and the error is logged.
+
+---
+
+## Appendix: Crash boundaries and checkpoint interval
+
+> Merged from the former `checkpointing.md`. Design target: offsets are not yet durable because `libs/storage` is still an in-memory store (see [ENDGAME-PLAN](../ENDGAME-PLAN.md)).
+
+### 1. Crash Consistency & Failure Boundary Matrix
+
+Every chunk received by a worker passes through 5 discrete execution stages. The table below formalizes system recovery semantics at every possible crash boundary:
+
+| Boundary Stage | Failure Event | Local System State | Recovery / Resumption Behavior |
+|---|---|---|---|
+| **Boundary 1:** Before staging write | Connection drops or process dies while reading socket. | Nothing written to disk. Receiver SQLite shows previous durable offset $O$. | Safe. Reconnecting worker requests task resumption from offset $O$. Sender re-streams chunk bytes. |
+| **Boundary 2:** During staging write | OS halts or SIGKILL mid-`write()`. | Incomplete chunk written to staging file. Checkpoint database not updated. | Safe. On restart, staging file is truncated back to durable offset $O$ stored in SQLite. |
+| **Boundary 3:** After write, before `fsync` / Checkpoint | Crash occurs after `write()` returns but before `flush_to_disk()` commits to storage. | Bytes in volatile OS cache are lost on power failure. | Safe. SQLite holds confirmed offset $O$. Reconnection restarts at $O$. |
+| **Boundary 4:** After Checkpoint commit, before ACK frame | Crash occurs after SQLite transaction commits $O_{\text{new}}$ but before TCP ACK reaches sender. | Receiver storage and SQLite have committed $O_{\text{new}}$. Sender still believes receiver is at $O$. | Safe. Receiver reconnects and presents authoritative durable offset $O_{\text{new}}$. Sender seeks forward to $O_{\text{new}}$. Zero redundant re-transmission. |
+| **Boundary 5:** After ACK, before Sender persistence | Sender crashes before writing ACK to its database. | Receiver is at $O_{\text{new}}$. Sender reloads older state. | Safe. On reconnect, receiver presents $O_{\text{new}}$, which supersedes sender's older state. |
+
+---
+
+### 2. Checkpoint Interval & Durability Policy
+
+1. **Periodic Commit Interval:**
+   - Instead of syncing disk after every 64 KiB chunk (which would cause severe disk I/O thrashing), checkpoints commit periodically every **1 MiB** (`1,048,576` bytes) or upon end-of-file.
+2. **Durability Order:**
+   - `write()` chunk to `.part` file.
+   - If interval elapsed: `fsync()` / `FlushFileBuffers()` to physical media.
+   - `BEGIN TRANSACTION` -> `UPDATE tasks SET durable_offset = ...` -> `COMMIT`.
+   - Transmit `FRAME_CHECKPOINT_ACK` over the data plane TCP connection.

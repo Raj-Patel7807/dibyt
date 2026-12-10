@@ -57,7 +57,7 @@ This document defines the development guidelines for Dibyt. All developers and A
 - Keep the CLI, server, API, and future dashboard separate from reusable core logic.
 - Update relevant documentation whenever architecture, protocol, configuration, APIs, or behavior changes.
 - Clearly distinguish implemented features from planned features.
-- Record important architectural decisions in `docs/decisions/`.
+- Record important decisions in `docs/decision.md` and keep `docs/ENDGAME-PLAN.md` status truthful.
 
 ## 7. Testing and Code Quality
 
@@ -70,8 +70,7 @@ This document defines the development guidelines for Dibyt. All developers and A
 
 ## 8. Git Workflow
 
-- Work directly on the `main` branch.
-- Do not create branches unless explicitly requested.
+- Work on the branch designated for the current effort (currently `feat/endgame`); never push or modify remote branches unless explicitly requested.
 - Do not commit or push unless explicitly requested.
 - Never force-push, reset, clean, or discard existing changes without permission.
 - Keep changes focused and reviewable.

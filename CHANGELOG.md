@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Documentation baseline: added `docs/ENDGAME-PLAN.md` (verified inventory, baseline build/test results, phased plan) and `docs/decision.md` (product direction, decision register, open decisions).
+- README and production readiness checklist now reflect verified behavior; earlier claims of SQLite persistence, networked transfer, a running server, and completed sprints were removed.
+
+### Removed
+- Superseded or inaccurate docs: `docs/planning/ROADMAP.md`, `docs/protocol/SPECIFICATION.md` (draft conflicting with the implemented codec), `docs/security/FINAL-SECURITY-REVIEW.md`, `docs/deployment/DEPLOYMENT-VERIFICATION.md`, `docs/deployment/DEPLOYMENT.md` (duplicate of `SELF_HOSTED.md`); `docs/design/checkpointing.md` merged into `CHECKPOINT_RESUME.md`.
+
 ### Added
 - **Repository Documentation Foundation (Sprint 01):**
   - Canonical project documentation tree under `docs/` covering Product PRD, System Architecture, Checkpoint/Resume Semantics, Dynamic Task Scheduler, Cryptographic Integrity Finalization, Binary Protocol Specification (Draft), Development Standards, Testing Strategy, Threat Model, Proposed Deployment & Runbook, and 20-Sprint Roadmap.
