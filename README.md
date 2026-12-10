@@ -82,16 +82,13 @@ Details: [Architecture](docs/architecture/ARCHITECTURE.md) (target design),
 
 ## Documentation
 
-- [Endgame Plan](docs/ENDGAME-PLAN.md) — verified inventory, baseline results, phases
-- [Decision Log](docs/decision.md) — product direction and open decisions
+- [Endgame Plan](docs/ENDGAME-PLAN.md): verified status and roadmap
+- [Decision Log](docs/decision.md): product direction and technical decisions
 - [Architecture](docs/architecture/ARCHITECTURE.md) and [Contracts v1](docs/architecture/CONTRACTS.md)
-- [Product Requirements](docs/product/PRD.md)
-- [Protocol Specification](docs/protocol/PROTOCOL.md)
+- [Protocol](docs/protocol/PROTOCOL.md)
+- [Local state storage](docs/design/STORAGE.md)
 - [Threat Model](docs/security/THREAT_MODEL.md)
-- [Testing](docs/development/TESTING.md)
-- [Production Readiness Checklist](docs/operations/PRODUCTION-READINESS-CHECKLIST.md)
-- [Academic predecessor analysis](docs/design/LEGACY_ANALYSIS.md) and
-  [archive catalog](legacy/academic/cn-project/INDEX.md)
+- Academic predecessor: [legacy/academic/cn-project](legacy/academic/cn-project/README.md)
 
 ## License
 

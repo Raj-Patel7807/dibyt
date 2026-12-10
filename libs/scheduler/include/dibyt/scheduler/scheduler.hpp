@@ -18,27 +18,12 @@ namespace dibyt::scheduler {
 enum class LifecycleState : int {
     kPending = 0,
     kLeased = 1,
-    kReceiving = 2,
-    kVerifying = 3,
-    kComplete = 4,
-    kRetryableFailed = 5,
-    kTerminalFailed = 6
+    kComplete = 2,
+    kRetryableFailed = 3,
+    kTerminalFailed = 4
 };
 
-[[nodiscard]] constexpr std::string_view lifecycle_state_to_string(LifecycleState state) noexcept {
-    switch (state) {
-        case LifecycleState::kPending: return "Pending";
-        case LifecycleState::kLeased: return "Leased";
-        case LifecycleState::kReceiving: return "Receiving";
-        case LifecycleState::kVerifying: return "Verifying";
-        case LifecycleState::kComplete: return "Complete";
-        case LifecycleState::kRetryableFailed: return "RetryableFailed";
-        case LifecycleState::kTerminalFailed: return "TerminalFailed";
-    }
-    return "Unknown";
-}
 
-// Fencing lease token preventing stale worker commits after lease expiry
 struct LeaseToken {
     core::TaskId task_id;
     std::string worker_id;
@@ -91,15 +76,6 @@ public:
         std::string_view worker_id,
         std::optional<LeaseToken>& out_lease,
         ScheduledTask& out_task
-    );
-
-    // Heartbeat to extend active lease TTL
-    [[nodiscard]] core::ErrorCode renew_lease(const LeaseToken& token);
-
-    // Report task progression: state transition to Receiving / Verifying
-    [[nodiscard]] core::ErrorCode transition_state(
-        const LeaseToken& token, 
-        LifecycleState target_state
     );
 
     // Complete task: strictly requires matching fence generation and verified finalization

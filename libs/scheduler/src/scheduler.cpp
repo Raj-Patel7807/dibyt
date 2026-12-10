@@ -22,8 +22,6 @@ storage::TaskStatus to_storage_status(LifecycleState state) noexcept {
         case LifecycleState::kRetryableFailed:
             return storage::TaskStatus::kUnassigned;
         case LifecycleState::kLeased:
-        case LifecycleState::kReceiving:
-        case LifecycleState::kVerifying:
             return storage::TaskStatus::kLeased;
         case LifecycleState::kComplete:
             return storage::TaskStatus::kCompleted;
@@ -151,7 +149,7 @@ core::ErrorCode TaskScheduler::acquire_lease(
     for (auto& task : task_queue_) {
         bool is_claimable = task.state == LifecycleState::kPending ||
                             task.state == LifecycleState::kRetryableFailed;
-        if ((task.state == LifecycleState::kLeased || task.state == LifecycleState::kReceiving) &&
+        if (task.state == LifecycleState::kLeased &&
             task.current_lease.expires_epoch_sec < now) {
             is_claimable = true;
         }
@@ -182,55 +180,6 @@ core::ErrorCode TaskScheduler::acquire_lease(
     }
 
     return core::ErrorCode::kOk; // No pending tasks available (idle)
-}
-
-core::ErrorCode TaskScheduler::renew_lease(const LeaseToken& token) {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    for (auto& task : task_queue_) {
-        if (task.id != token.task_id) {
-            continue;
-        }
-        if (!lease_matches(task, token)) {
-            return core::ErrorCode::kTaskLeaseExpired; // Stale worker fenced out
-        }
-        const uint64_t expires = current_epoch_sec() + config_.default_lease_ttl_sec;
-        auto err = db_.record_task_lease(task.id, token.worker_id, expires, token.fence_generation);
-        if (err != core::ErrorCode::kOk) {
-            return err;
-        }
-        task.current_lease.expires_epoch_sec = expires;
-        return core::ErrorCode::kOk;
-    }
-
-    return core::ErrorCode::kInvalidArgument;
-}
-
-core::ErrorCode TaskScheduler::transition_state(
-    const LeaseToken& token,
-    LifecycleState target_state
-) {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    for (auto& task : task_queue_) {
-        if (task.id != token.task_id) {
-            continue;
-        }
-        if (!lease_matches(task, token)) {
-            return core::ErrorCode::kTaskLeaseExpired;
-        }
-        ScheduledTask updated = task;
-        updated.state = target_state;
-        if (to_storage_status(updated.state) != to_storage_status(task.state)) {
-            if (auto err = persist_status(updated); err != core::ErrorCode::kOk) {
-                return err;
-            }
-        }
-        task.state = target_state;
-        return core::ErrorCode::kOk;
-    }
-
-    return core::ErrorCode::kInvalidArgument;
 }
 
 core::ErrorCode TaskScheduler::complete_task(const LeaseToken& token) {
@@ -288,7 +237,7 @@ uint32_t TaskScheduler::reclaim_expired_leases() {
     uint32_t reclaimed = 0;
 
     for (auto& task : task_queue_) {
-        if ((task.state != LifecycleState::kLeased && task.state != LifecycleState::kReceiving) ||
+        if (task.state != LifecycleState::kLeased ||
             task.current_lease.expires_epoch_sec > now) {
             continue;
         }
@@ -321,9 +270,7 @@ size_t TaskScheduler::active_lease_count() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<size_t>(std::count_if(task_queue_.begin(), task_queue_.end(),
                          [](const ScheduledTask& t) {
-                             return t.state == LifecycleState::kLeased || 
-                                    t.state == LifecycleState::kReceiving ||
-                                    t.state == LifecycleState::kVerifying;
+                             return t.state == LifecycleState::kLeased;
                          }));
 }
 

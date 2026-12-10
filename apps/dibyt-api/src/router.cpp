@@ -71,20 +71,6 @@ HttpResponse RestApiRouter::route_request(const HttpRequest& req) {
             resp.body = oss.str();
             return resp;
         }
-
-        // Endpoint: /api/v1/collections
-        if (req.path == "/api/v1/collections") {
-            resp.status_code = 200;
-            resp.body = "{\"collections\":[]}";
-            return resp;
-        }
-
-        // Endpoint: /api/v1/transfers
-        if (req.path == "/api/v1/transfers") {
-            resp.status_code = 200;
-            resp.body = "{\"transfers\":[]}";
-            return resp;
-        }
     }
 
     // 404 Fallback

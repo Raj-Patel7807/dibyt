@@ -1,9 +1,7 @@
 # Dibyt Decision Log
 
 This is the single source of truth for product direction and architecture decisions.
-Contracts: [architecture/CONTRACTS.md](architecture/CONTRACTS.md). Detailed rationale for the original ADRs lives in
-[decisions/01-ARCHITECTURE-DECISIONS.md](decisions/01-ARCHITECTURE-DECISIONS.md); new decisions are
-recorded here first. Execution status lives in [ENDGAME-PLAN.md](ENDGAME-PLAN.md).
+Contracts: [architecture/CONTRACTS.md](architecture/CONTRACTS.md). Execution status lives in [ENDGAME-PLAN.md](ENDGAME-PLAN.md).
 
 ---
 
@@ -54,9 +52,9 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | D-009 | v1 has no NAT traversal or relay; hybrid transfers need a reachable source | Accepted (Phase 01) | Resolves U-001 for v1. Reachable means same LAN, public IP or port forward, or an always-on self-hosted host. The UI must say "source unreachable" instead of failing silently. |
 | D-010 | Data-plane auth: local access tokens (self-hosted), cloud-issued transfer grants validated by the publisher agent (hybrid) | Accepted (Phase 01) | No new crypto dependency. Grant mechanics in Phase 09. |
 | D-011 | `contracts/v1/contract.json` is the canonical cross-language contract | Accepted (Phase 01) | C++ and TypeScript mirrors are tested against it. |
+| D-012 | IDs are `<prefix>_<ULID>`; timestamps are RFC 3339 UTC with milliseconds | Accepted (Phase 01) | Time-ordered IDs give stable cursor pagination. IDs are never secrets. |
 | D-013 | SQLite amalgamation fetched by CMake from a pinned URL with SHA3-256 verification, not vendored | Accepted (Phase 02) | Keeps the repo small; offline builds use `FETCHCONTENT_SOURCE_DIR_SQLITE3`. |
 | D-014 | `synchronous=FULL` + WAL, fsync data before committing offsets | Accepted (Phase 02) | Costs a sync per checkpoint (every 1 MiB by default) in exchange for crash-safe progress. |
-| D-012 | IDs are `<prefix>_<ULID>`; timestamps are RFC 3339 UTC with milliseconds | Accepted (Phase 01) | Time-ordered IDs give stable cursor pagination. IDs are never secrets. |
 
 ## 3. Conflicts with earlier documents
 

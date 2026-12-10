@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -169,12 +168,6 @@ public:
                                                     uint64_t lease_expires_at, uint64_t fence_generation);
     [[nodiscard]] core::ErrorCode set_task_status(const core::TaskId& id, TaskStatus status,
                                                   uint32_t retry_count);
-    [[nodiscard]] core::ErrorCode lease_next_unassigned_task(
-        const core::SessionId& session_id,
-        std::string_view worker_id,
-        uint64_t lease_ttl_seconds,
-        std::optional<TaskRecord>& out_task
-    );
 
 private:
     friend class Transaction;

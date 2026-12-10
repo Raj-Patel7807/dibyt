@@ -50,7 +50,6 @@ endfunction()
 
 # Target 1: Core Domain & Primitives Library
 add_library(dibyt_core STATIC
-    libs/core/src/core.cpp
     libs/core/src/contracts.cpp
 )
 add_library(dibyt::core ALIAS dibyt_core)

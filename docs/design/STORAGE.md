@@ -38,6 +38,23 @@ Checkpoint order (`CheckpointStream`): write bytes → flush stream → `fsync` 
 acknowledged. Finalization syncs the file before the atomic rename and syncs the directory after it
 (POSIX). Offsets never move backwards. `update_checkpoint` rejects a lower offset with `conflict`.
 
+### Crash boundaries
+
+The receiver's durable offset is authoritative. Whatever the sender believes, a resume starts there.
+
+| Crash point | State on disk | Recovery |
+|---|---|---|
+| Before bytes are written | Staging file at committed offset `O` | Resume at `O` |
+| During write / before `fsync` | Staging file may hold bytes past `O` | Truncate to `O`, resume |
+| After `fsync`, before SQLite commit | Bytes durable, offset still `O` | Truncate to `O`, resend (no corruption, some rework) |
+| After commit, before ack reaches sender | Offset `O'` committed | Recipient presents `O'`; sender seeks forward |
+
+### Integrity
+
+Files are written to `<dest>/.dibyt-staging/` under temporary names. A file is moved into place only
+after its full SHA-256 matches the manifest. The move is an atomic rename within the same filesystem.
+On a mismatch the staged file is deleted and the task fails.
+
 ## Concurrency
 
 One `Database` object wraps one connection guarded by a recursive mutex. A `Transaction` holds that

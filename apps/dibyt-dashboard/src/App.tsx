@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import type { EngineStatusResponse } from './types.ts';
+
+interface EngineStatusResponse {
+  product: string;
+  version: string;
+  total_bytes_transferred: number;
+  total_files_completed: number;
+  total_retries: number;
+}
 
 export const App: React.FC = () => {
   const [status, setStatus] = useState<EngineStatusResponse | null>(null);

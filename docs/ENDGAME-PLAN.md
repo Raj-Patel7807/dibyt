@@ -52,13 +52,13 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Retry classification / backoff | `libs/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `libs/observability` | Partial | In-process only; no `/metrics` endpoint |
 | Token auth, filesystem jail | `libs/security` | Partial | In-memory token set; no TLS; no wire handshake auth |
-| REST router | `apps/dibyt-api` | Stub | In-process routing function only, no HTTP listener; collections/transfers return hardcoded `[]` |
+| REST router | `apps/dibyt-api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet |
 | Server daemon | `apps/dibyt-server` | **Stub** | Prints a banner and exits; ignores `--config` |
 | CLI `publish` | `apps/dibyt-cli` | Partial | Scans and prints a summary; does not persist or serve a manifest |
 | CLI `fetch` | `apps/dibyt-cli` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
 | CLI `status` | `apps/dibyt-cli` | Stub | Always prints "idle" |
-| Web dashboard | `apps/dibyt-dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves |
-| Dockerfile / compose / systemd | `Dockerfile`, `deploy/` | Unverified | Image healthcheck targets an HTTP server that does not exist |
+| Web dashboard | `apps/dibyt-dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves; contract mirror is tested |
+| Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Unverified | Image healthcheck targets an HTTP server that does not exist |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | — | Not started | |
 | Cloud accounts, devices, metadata API | — | Not started | |

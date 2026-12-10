@@ -145,17 +145,12 @@ void test_fresh_database_and_records() {
     assert(db.update_checkpoint(TaskId("t_1"), 1000) == ErrorCode::kOk);
     assert(db.get_task(TaskId("t_1"), task) == ErrorCode::kOk && task.status == TaskStatus::kCompleted);
 
-    // Leasing picks the largest unassigned task and bumps its fence generation
+    // Status changes away from leased clear the lease owner
     assert(db.insert_task(make_task("t_small", "trf_1", "s.bin", 10)) == ErrorCode::kOk);
-    assert(db.insert_task(make_task("t_big", "trf_1", "b.bin", 900)) == ErrorCode::kOk);
-    std::optional<TaskRecord> leased;
-    assert(db.lease_next_unassigned_task(SessionId("trf_1"), "w1", 30, leased) == ErrorCode::kOk);
-    assert(leased && leased->id == TaskId("t_big") && leased->assigned_worker == "w1");
-    assert(leased->fence_generation == 1);
-    assert(db.lease_next_unassigned_task(SessionId("trf_1"), "w2", 30, leased) == ErrorCode::kOk);
-    assert(leased && leased->id == TaskId("t_small"));
-    assert(db.lease_next_unassigned_task(SessionId("trf_1"), "w3", 30, leased) == ErrorCode::kOk);
-    assert(!leased);
+    assert(db.record_task_lease(TaskId("t_small"), "w1", 99, 7) == ErrorCode::kOk);
+    assert(db.get_task(TaskId("t_small"), task) == ErrorCode::kOk);
+    assert(task.status == TaskStatus::kLeased && task.assigned_worker == "w1" && task.fence_generation == 7);
+    assert(db.record_task_lease(TaskId("t_missing"), "w1", 99, 1) == ErrorCode::kNotFound);
     assert(db.set_task_status(TaskId("t_small"), TaskStatus::kUnassigned, 1) == ErrorCode::kOk);
     assert(db.get_task(TaskId("t_small"), task) == ErrorCode::kOk);
     assert(task.assigned_worker.empty() && task.retry_count == 1);
