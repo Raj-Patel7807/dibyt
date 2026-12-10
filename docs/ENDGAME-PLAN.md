@@ -1,0 +1,87 @@
+# Dibyt Endgame Plan
+
+Status of the codebase as verified in Phase 00, and the phases that take it to a v1 release
+decision. Product direction and decisions: [decision.md](decision.md).
+
+**Overall status:** pre-alpha. Core libraries exist and are unit tested; there is no working
+networked transfer, no persistent storage, no running server, and no cloud control plane.
+
+---
+
+## 1. Baseline build and test (recorded 2026-12-10, Phase 00)
+
+Environment: Docker `ubuntu:22.04`, GCC 12, CMake + Ninja, Release.
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DDIBYT_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/benchmark_runner
+```
+
+| Check | Result |
+|---|---|
+| C++ build (`-Werror`) | Pass, no warnings |
+| `ctest` | 15/15 pass |
+| `benchmark_runner` (10 MiB local copy, 4 workers) | Pass; ~250 MiB/s in this run. Local disk-to-disk, not network. |
+| Dashboard `npm ci && npm run lint && npm run test && npm run build` (Node 24) | Pass; 3 tests |
+| Native Windows build | Not run (no CMake on the dev host) |
+| Docker image build / compose smoke | Not run |
+
+Binaries are written to `build/dibyt` and `build/dibyt-server`.
+
+## 2. Implementation inventory
+
+Legend: **Implemented** = real behavior with tests. **Partial** = real code, missing key behavior.
+**Stub** = placeholder or hardcoded behavior. **Docs-only** = described but no code.
+**Not started** = neither.
+
+| Area | Location | Status | Evidence |
+|---|---|---|---|
+| Core types, errors, version | `libs/core` | Implemented | `test_core_smoke` |
+| Manifest scanner, path sanitization, SHA-256 | `libs/manifest` | Implemented | `test_manifest` |
+| Frame codec (24-byte header, CRC32, 16 MiB cap) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
+| TCP socket wrapper, listener, frame send/recv | `libs/networking` | Partial | Loopback frame exchange tested; not used by any app |
+| Staging + SHA-256 verify + atomic rename | `libs/transfer/staging` | Implemented | `test_staging` |
+| Checkpoint stream (contiguous writes, flush) | `libs/transfer/checkpoint` | Partial | Writes are real; offsets persist only in the in-memory store |
+| Local metadata store | `libs/storage` | **Stub** | In-memory vectors; `execute()`/migrations/transactions are no-ops; no SQLite |
+| Lease scheduler (LPT, fencing) | `libs/scheduler` | Partial | In-memory only; lost on restart |
+| Transfer engine | `libs/transfer/engine` | Partial | Parallel *local directory* copy with verification; no network path |
+| Retry classification / backoff | `libs/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
+| Logging, config, metrics | `libs/observability` | Partial | In-process only; no `/metrics` endpoint |
+| Token auth, filesystem jail | `libs/security` | Partial | In-memory token set; no TLS; no wire handshake auth |
+| REST router | `apps/dibyt-api` | Stub | In-process routing function only, no HTTP listener; collections/transfers return hardcoded `[]` |
+| Server daemon | `apps/dibyt-server` | **Stub** | Prints a banner and exits; ignores `--config` |
+| CLI `publish` | `apps/dibyt-cli` | Partial | Scans and prints a summary; does not persist or serve a manifest |
+| CLI `fetch` | `apps/dibyt-cli` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
+| CLI `status` | `apps/dibyt-cli` | Stub | Always prints "idle" |
+| Web dashboard | `apps/dibyt-dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves |
+| Dockerfile / compose / systemd | `Dockerfile`, `deploy/` | Unverified | Image healthcheck targets an HTTP server that does not exist |
+| CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
+| Pause/resume/cancel, crash recovery | — | Not started | |
+| Cloud accounts, devices, metadata API | — | Not started | |
+| Agent cloud sync and commands | — | Not started | |
+| Share links and recipient downloads | — | Not started | |
+
+## 3. Phases
+
+Each phase ends with passing tests for its scope, updated docs, and local commits.
+
+| Phase | Scope | Depends on | Exit gate (measurable) | Status |
+|---|---|---|---|---|
+| 00 | Baseline, inventory, doc cleanup | — | This document; misleading claims removed; baseline recorded | Complete |
+| 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Pending |
+| 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Pending |
+| 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Pending |
+| 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Pending |
+| 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Pending |
+| 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Pending |
+| 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Pending |
+| 08 | Agent cloud sync and commands | 06, 07 | Commands move pending → acknowledged → completed; agent reports events (tests) | Pending |
+| 09 | Sharing and download access | 08 | Share link authorizes a recipient agent to download (E2E test) | Pending |
+| 10 | Web dashboard and controls | 09 | Dashboard shows real data and accurate command state (tests) | Pending |
+| 11 | Security and reliability hardening | 10 | TLS on data plane, rate limits, threat model re-reviewed with evidence | Pending |
+| 12 | Packaging, CI, deployment | 11 | Linux + Windows CI green; images build; compose smoke passes | Pending |
+| 13 | End-to-end validation and performance | 12 | Scripted E2E suite and measured network throughput recorded | Pending |
+| 14 | Release gate | 13 | READY / NOT READY verdict backed by evidence | Pending |
