@@ -14,6 +14,7 @@ bin/
 lib/
 out/
 dist/
+node_modules/
 *.o
 *.obj
 *.so
