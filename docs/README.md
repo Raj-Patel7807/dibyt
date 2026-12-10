@@ -12,6 +12,7 @@ This documentation tree is structured to provide clear, actionable specification
 - [Product Requirements & Vision](product/PRD.md) — Mission, goals, non-goals, user personas, release scope, and canonical terminology.
 
 ### 2. Architecture & Design
+- [Cross-Component Contracts v1](architecture/CONTRACTS.md) — IDs, schemas, transfer and command state machines, errors, pagination, source of truth.
 - [Architecture Overview](architecture/ARCHITECTURE.md) — System boundaries, modular monolith organization, control plane vs. data plane separation, and concurrency targets.
 - [Historical Prototype Analysis](design/LEGACY_ANALYSIS.md) — Deep dive into the four original academic stages (`Part1`, `Part2_Case1`, `Part2_Case2`, `Part2_Case2_Enhanced`), their demonstrated behavior, limitations, and key differences from Dibyt.
 - [Checkpoint & Resume Semantics](design/CHECKPOINT_RESUME.md) — Durable byte accounting, receiver authority, flush-before-ACK invariants, and crash consistency.

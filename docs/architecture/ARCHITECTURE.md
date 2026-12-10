@@ -1,147 +1,165 @@
-# System Architecture — Dibyt
+# System Architecture — Dibyt (v1)
 
-> **Implementation status:** this document describes the target design. Several parts (SQLite persistence, the running server and HTTP API, networked transfer) are not implemented yet. See [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) for what currently works.
+**Document status:** v1 target architecture. Contracts: [CONTRACTS.md](CONTRACTS.md). Decisions:
+[decision.md](../decision.md).
 
-**Document Status:** Design target (Architecture Specification (v0.1))
-
----
-
-## 1. Architectural Philosophy: The Modular Monolith
-
-Dibyt is designed as a **modular monolith** in modern C++20. By deliberately avoiding microservices, Kubernetes dependencies, and external message brokers, Dibyt achieves:
-1. **Zero External Runtime Daemons:** A single binary contains all runtime capabilities (CLI, daemon, worker, and scheduler).
-2. **Deterministic Resource Boundaries:** Memory allocations, thread pools, and file descriptors are strictly bounded by configuration.
-3. **In-Process Module Contracts:** Modules communicate via explicit, strongly-typed C++ interfaces (`std::expected`, RAII tokens), avoiding serialization overhead within the same process.
-4. **Independent Evolution:** Each module is isolated within `libs/<module>`, preventing circular dependencies and allowing future decomposition only if measured production demands require it.
+> **Implementation status:** this is the target design. Today only the core libraries exist (see
+> [ENDGAME-PLAN.md](../ENDGAME-PLAN.md)). SQLite persistence, the serving agent, local and cloud HTTP
+> APIs, and networked transfer are not built yet. Each section names the phase that delivers it.
 
 ---
 
-## 2. Plane Separation: Control Plane vs. Data Plane
+## 1. Components and responsibilities
 
-A foundational design rule of Dibyt is the strict separation between the **Control Plane** and the **Data Plane**:
+| Component | Location | Responsibility | Never does |
+|---|---|---|---|
+| **Agent / CLI** (C++) | `apps/dibyt-cli`, `libs/*` | Scan and hash collections, build immutable manifests, serve authorized files (publisher), fetch, checkpoint, verify, and finalize (recipient), recover after crashes, emit events, execute authorized commands | Serve files outside a published manifest; act on unauthenticated commands |
+| **Serving host** (C++) | `apps/dibyt-server` | The agent's long-running serving mode. Runs on a publisher machine or an always-on self-hosted host (D-003) | Accept uploads from the cloud |
+| **Local store** | `libs/storage` (SQLite, Phase 02) | Agent-local collections, manifests, transfers, durable offsets, executed command IDs, event outbox | Get shared between machines |
+| **Data-plane protocol** | `libs/protocol`, `libs/networking` | Framed binary TCP: handshake, manifest, leases, chunks, checkpoint acks | Carry control-plane metadata beyond the transfer |
+| **Local API** (Phase 06) | `apps/dibyt-api` | Loopback HTTP/JSON for the local CLI and a local dashboard: status, transfers, controls | Bind to non-loopback interfaces by default; carry file bytes |
+| **Cloud control plane** (Phase 07) | new service | Accounts, devices, collection and share metadata, transfer snapshots, command queue, activity | Store or proxy file bytes |
+| **Cloud database** (Phase 07) | PostgreSQL | Cloud metadata (D-007) | Hold file contents |
+| **Dashboard** (Phase 10) | `apps/dibyt-dashboard` (React) | Website for devices, collections, shares, transfers, history, and controls, with honest pending/acknowledged state | Talk to agents directly; claim a command is done before the agent acknowledges it |
 
-```text
-+---------------------------------------------------------------------------------+
-|                                 CONTROL PLANE                                   |
-|                                                                                 |
-|  +--------------------+     +---------------------+     +--------------------+  |
-|  |     CLI11 CLI      |     | C++ Management API  |     | React Dashboard    |  |
-|  |  (Terminal Client) |     | (HTTP/JSON Status)  |     | (Future Web UI)    |  |
-|  +--------------------+     +---------------------+     +--------------------+  |
-|            |                           |                          |             |
-|            +---------------------------+--------------------------+             |
-|                                        |                                        |
-|                          +---------------------------+                          |
-|                          | Session & Config Manager  |                          |
-|                          | SQLite Metadata Database  |                          |
-|                          +---------------------------+                          |
-+----------------------------------------|----------------------------------------+
-                                         | Leases & Tasks
-                                         v
-+---------------------------------------------------------------------------------+
-|                                  DATA PLANE                                     |
-|                                                                                 |
-|       +------------------------------------------------------------------+      |
-|       |                     Custom Dibyt Wire Protocol                   |      |
-|       |             Length-Framed Binary Messages over Raw TCP           |      |
-|       +------------------------------------------------------------------+      |
-|                         |              |              |                         |
-|                         v              v              v                         |
-|                   [TCP Worker 1] [TCP Worker 2] [TCP Worker N]                  |
-|                         |              |              |                         |
-|                         +--------------+--------------+                         |
-|                                        |                                        |
-|                                        v                                        |
-|                         +----------------------------+                          |
-|                         | Disk I/O & Checkpoint Sync |                          |
-|                         | Direct Payload Streaming   |                          |
-|                         +----------------------------+                          |
-+---------------------------------------------------------------------------------+
+Library modules (`libs/`): `core` (types, errors, contracts), `manifest` (scan, path sanitization,
+SHA-256), `protocol` (frame codec), `networking` (sockets), `transfer` (staging, checkpoints, engine),
+`scheduler` (leases), `storage` (local state), `security` (auth, filesystem jail), `observability`
+(logging, metrics).
+
+## 2. Deployment modes
+
+| Mode | Description | v1 support |
+|---|---|---|
+| **Local** | Publish and fetch on one machine through the CLI | Supported. Local copy works today; the networked path comes in Phase 04. |
+| **Self-hosted LAN** | Publisher agent or always-on host serves on a LAN; recipients connect by `host:port` + access token. No cloud account. | Supported (Phases 03–06) |
+| **Hybrid** | Cloud control plane for accounts, devices, shares, and commands. Bytes go directly from the publisher's agent or self-hosted host to the recipient's agent. | Supported **only when the source is reachable** from the recipient: same LAN, public IP or port forward, or an always-on self-hosted host (D-009). Phases 07–10. |
+| NAT traversal / hole punching | | **Not supported in v1** |
+| Relay of file bytes | | **Not supported in v1** (optional future scope) |
+| Browser-only download | | **Not supported in v1** |
+| Cloud-side upload or storage of files | | **Never** (D-001) |
+| Multi-source swarming | | **Not supported** |
+
+An offline publisher cannot serve its collection. Recipients see the source as unavailable until it
+comes back or an always-on self-hosted host is configured.
+
+```mermaid
+flowchart LR
+    subgraph Cloud["Cloud control plane (metadata only)"]
+        API["Cloud API"] --- PG[("PostgreSQL")]
+        WEB["Dashboard (React)"] --> API
+    end
+    subgraph Pub["Publisher machine or self-hosted host"]
+        PA["Dibyt agent (serving)"] --- PS[("SQLite")]
+        FILES[("Collection files")] --> PA
+    end
+    subgraph Rec["Recipient machine"]
+        RA["Dibyt agent (fetch)"] --- RS[("SQLite")]
+        RA --> DEST[("Destination folder")]
+    end
+    PA -- "HTTPS: register, events, poll commands" --> API
+    RA -- "HTTPS: register, events, poll commands" --> API
+    PA == "TCP data plane: framed file bytes" ==> RA
 ```
 
-### Control Plane Rules
-- Responsible for configuration, session creation, task lease management, progress monitoring, and authentication.
-- Operates via local CLI flags, IPC, or lightweight JSON HTTP endpoints.
-- **NEVER** routes, proxies, or buffers raw file payload data.
+The cloud never touches the thick data-plane edge. In self-hosted mode the cloud box is absent and the
+agents work the same way, using locally issued tokens.
 
-### Data Plane Rules
-- Operates strictly over raw TCP streams using the custom binary Dibyt framing protocol.
-- Optimized for zero-copy or minimal-copy chunk streaming.
-- Manages connection lifecycle, frame validation, partial read/write recovery, and socket timeouts.
+## 3. Plane rules
 
----
+**Control plane** (HTTP/JSON: cloud API, local API)
+- Configuration, registration, metadata, commands, events, and status.
+- Never routes, proxies, or buffers file contents. Requests to bulk-data paths are rejected.
 
-## 3. Logical Modules & Core Responsibilities
+**Data plane** (Dibyt framing protocol over TCP, [PROTOCOL.md](../protocol/PROTOCOL.md))
+- Handshake with token or grant, then manifest, task leases, chunks, and checkpoint acks.
+- Bounded frames (16 MiB), bounded workers, timeouts, and handling of partial reads and writes.
+- TLS for untrusted networks: U-002, Phase 11.
 
-The codebase is organized into isolated, cohesive library modules under `libs/`:
-
-| Module | Scope & Responsibility |
-|---|---|
-| `core` | Foundational types, GUIDs/UUIDs, error taxonomy, result wrappers (`std::expected`), time primitives, and system invariants. |
-| `protocol` | Wire frame encoding and decoding, fixed header format, message schemas, magic bytes, length boundaries, and version negotiation. |
-| `networking` | Socket abstraction, RAII connection wrappers, event loop / polling, non-blocking I/O loops, and timeout enforcement. |
-| `manifest` | Directory tree scanning, canonical relative path normalization, symlink safety rules, and OpenSSL EVP SHA-256 calculation. |
-| `transfer` | Transfer session lifecycle, chunk staging, file assembly, and atomic directory commit. |
-| `scheduler` | Dynamic task queue, worker task leasing, heartbeat monitoring, lease expiration, and reassignment. |
-| `storage` | SQLite wrapper, transactional schema migrations, session persistence, and durable checkpoint records. |
-| `security` | Token authentication, TLS configuration, filesystem boundary validation, and secret sanitization. |
-| `observability` | Structured logging (JSON/console), operational metrics (Prometheus format), and health checks. |
-
-Executable targets in `apps/`:
-- `apps/dibyt-server`: Long-running distribution daemon.
-- `apps/dibyt-cli`: Client binary for publishing, fetching, and inspecting transfers.
-- `apps/dibyt-api`: Embedded management HTTP daemon.
-
----
-
-## 4. Scalability Principles: The 10–100 Concurrent Peer Target
-
-Dibyt targets dependable, sustained throughput across **10 to 100 concurrent peer connections** on commodity hardware.
-
-To prevent degradation under load, the architecture enforces:
-1. **Bounded Thread Pools:** Dibyt avoids the unbounded "thread-per-connection" antipattern. Worker threads are pre-allocated up to a configured maximum.
-2. **Backpressure at Socket Boundaries:** Read loops pause when local disk write queues reach saturation; send loops throttle if remote TCP windows shrink.
-3. **Bounded Buffers:** Per-connection read/write buffers are strictly capped (e.g., 64 KiB chunks, maximum 1 MiB in-flight frame size).
-4. **Dynamic Work Leases:** Senders do not bind specific files to specific connections. Workers dynamically request the next available task lease from the scheduler when ready.
-5. **Connection Heartbeats & Lease Expiry:** If a worker drops or hangs, its task lease expires within `T_lease` (e.g., 15 seconds) and is reassigned to healthy workers.
-
----
-
-## 5. Data Flow Lifecycle
+## 4. Hybrid flow: share and download
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User
-    participant CLI as Receiver CLI
-    participant Sch as Scheduler & DB
-    participant Net as Data Plane TCP Worker
-    participant Srv as Dibyt Sender Daemon
-    participant FS as Local Staging Filesystem
+    actor P as Publisher
+    participant PA as Publisher agent
+    participant C as Cloud API
+    actor R as Recipient
+    participant RA as Recipient agent
 
-    User->>CLI: dibyt fetch --collection C1 --workers 4
-    CLI->>Srv: Establish Control Connection
-    Srv-->>CLI: Return Collection Manifest (Files + SHA-256)
-    CLI->>Sch: Initialize Session & Task Queue in SQLite
-    loop Parallel Workers
-        Net->>Sch: Lease Next Task (File F1, Offset 0)
-        Sch-->>Net: Task Lease Granted
-        Net->>Srv: FRAME_DATA_REQ (F1, Offset 0)
-        loop Chunk Stream
-            Srv-->>Net: FRAME_CHUNK (Bytes)
-            Net->>FS: Write chunk to .dibyt-staging/F1
-            Net->>FS: Periodic fsync() at checkpoint interval (1MB)
-            Net->>Sch: Commit Checkpoint to SQLite (Offset X)
-            Net->>Srv: FRAME_CHECKPOINT_ACK (Offset X)
-        end
-        Net->>FS: Calculate full SHA-256 hash
-        alt Hash Valid
-            Net->>FS: Atomic rename to final path /dest/F1
-            Net->>Sch: Mark Task F1 COMPLETE
-        else Hash Mismatch
-            Net->>FS: Delete quarantined file
-            Net->>Sch: Mark Task F1 FAILED (Requeue)
-        end
+    P->>PA: dibyt publish ./data
+    PA->>PA: scan, SHA-256, immutable manifest (SQLite)
+    PA->>C: collection.published (metadata only)
+    P->>C: create share link (website)
+    R->>C: open share link, view permitted metadata
+    R->>RA: dibyt fetch <share link>
+    RA->>C: request transfer grant
+    C-->>RA: grant + source data endpoint
+    RA->>PA: HANDSHAKE_REQ (grant)
+    PA->>C: validate grant
+    PA-->>RA: HANDSHAKE_RESP, MANIFEST_RESP
+    loop parallel workers
+        PA-->>RA: DATA_CHUNK
+        RA->>RA: write staging, fsync, commit offset
+        RA-->>PA: CHECKPOINT_ACK
     end
-    CLI->>User: Transfer Complete (100% verified)
+    RA->>RA: verify SHA-256, atomic rename
+    RA->>C: transfer.state_changed (completed)
 ```
+
+## 5. Command flow: website pause
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User (website)
+    participant C as Cloud API
+    participant A as Target agent
+    U->>C: POST pause (transfer trf_...)
+    C-->>U: command cmd_... state=pending (shown as "requested")
+    A->>C: poll commands
+    C-->>A: cmd_... (state -> delivered)
+    A->>A: check target, expiry, dedup, applicability
+    A->>C: command.state_changed acknowledged
+    A->>A: pause transfer (durable checkpoint)
+    A->>C: transfer.state_changed paused, command completed
+    C-->>U: shows "paused (confirmed)"
+```
+
+## 6. Trust boundaries
+
+```mermaid
+flowchart TB
+    subgraph TB1["Boundary A: recipient machine"]
+        RA[Recipient agent]
+    end
+    subgraph TB2["Boundary B: publisher machine"]
+        PA[Publisher agent] --> FS[(Collection root only)]
+    end
+    subgraph TB3["Boundary C: cloud"]
+        API[Cloud API]
+    end
+    BROWSER[User browser] -->|session auth| API
+    RA <-->|device credential, HTTPS| API
+    PA <-->|device credential, HTTPS| API
+    RA -->|grant/token, data plane| PA
+```
+
+| Boundary crossing | Untrusted input | Control |
+|---|---|---|
+| Network → publisher agent (data plane) | Frames, tokens, task/offset claims | Frame limits, handshake auth, manifest-only file access, `FilesystemJail` |
+| Publisher → recipient agent | Manifest paths, chunk bytes | Path sanitization, staging + SHA-256 before finalize |
+| Cloud → agent | Commands | Device-authenticated session, target check, expiry, dedup, local applicability |
+| Agent → cloud | Events, snapshots | Device authentication; per-device sequence; cloud treats agent data as reports, not authority over other devices |
+| Browser → cloud | API requests | Account session, ownership checks, rate limits |
+
+Full threat list: [THREAT_MODEL.md](../security/THREAT_MODEL.md).
+
+## 7. Scalability principles
+
+Target: 10–100 concurrent peer connections per serving agent on commodity hardware.
+1. **Bounded thread pools.** No thread per connection. Workers are capped by configuration.
+2. **Bounded buffers.** 64 KiB default chunks; frames at most 16 MiB.
+3. **Dynamic work leases.** Workers lease the next task instead of binding files to connections.
+4. **Lease expiry.** A dropped or hung worker's lease expires and the task is reassigned.
+5. **Backpressure.** Reads pause when disk writes saturate.

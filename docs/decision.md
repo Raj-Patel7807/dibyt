@@ -1,7 +1,7 @@
 # Dibyt Decision Log
 
 This is the single source of truth for product direction and architecture decisions.
-Detailed rationale for the original ADRs lives in
+Contracts: [architecture/CONTRACTS.md](architecture/CONTRACTS.md). Detailed rationale for the original ADRs lives in
 [decisions/01-ARCHITECTURE-DECISIONS.md](decisions/01-ARCHITECTURE-DECISIONS.md); new decisions are
 recorded here first. Execution status lives in [ENDGAME-PLAN.md](ENDGAME-PLAN.md).
 
@@ -49,6 +49,12 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | D-004 | Agent must build and pass tests on Linux and Windows; macOS best-effort | Proposed | Existing code already abstracts Winsock. CI matrix in Phase 12. |
 | D-005 | Website commands use a pending → acknowledged → completed/failed state machine | Accepted | Contract in Phase 01, delivery in Phase 08. |
 | D-006 | Documentation must distinguish implemented, partial, stubbed, and planned | Accepted | Earlier "all sprints done" claims were removed in Phase 00. |
+| D-007 | Cloud metadata database is PostgreSQL; agents keep local SQLite | Accepted (Phase 01) | Narrows U-003. The cloud API language/framework is still open. |
+| D-008 | Agents receive commands by outbound HTTPS polling of the cloud | Accepted (Phase 01) | Resolves U-004. Works behind NAT and firewalls with no inbound port. WebSocket push may be added later without changing the command contract. |
+| D-009 | v1 has no NAT traversal or relay; hybrid transfers need a reachable source | Accepted (Phase 01) | Resolves U-001 for v1. Reachable means same LAN, public IP or port forward, or an always-on self-hosted host. The UI must say "source unreachable" instead of failing silently. |
+| D-010 | Data-plane auth: local access tokens (self-hosted), cloud-issued transfer grants validated by the publisher agent (hybrid) | Accepted (Phase 01) | No new crypto dependency. Grant mechanics in Phase 09. |
+| D-011 | `contracts/v1/contract.json` is the canonical cross-language contract | Accepted (Phase 01) | C++ and TypeScript mirrors are tested against it. |
+| D-012 | IDs are `<prefix>_<ULID>`; timestamps are RFC 3339 UTC with milliseconds | Accepted (Phase 01) | Time-ordered IDs give stable cursor pagination. IDs are never secrets. |
 
 ## 3. Conflicts with earlier documents
 
@@ -64,9 +70,10 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 
 | ID | Question | Needed by |
 |---|---|---|
-| U-001 | NAT traversal: how does a recipient reach a publisher behind NAT without a relay? (Options: require reachable host/port forwarding for v1; self-hosted always-on host; later relay.) | Phase 01/04 |
+| U-001 | ~~NAT traversal for v1~~ Resolved by D-009 (not supported in v1; revisit relay after v1). | — |
 | U-002 | Data-plane transport security: TLS library choice (OpenSSL vs mbedTLS) or token-only for loopback/LAN in early phases. | Phase 03/11 |
-| U-003 | Cloud control-plane stack and database (language/framework, PostgreSQL vs SQLite). | Phase 07 |
-| U-004 | Agent ↔ cloud command delivery: long-poll vs WebSocket. | Phase 08 |
+| U-003 | Cloud control-plane language/framework (database decided: D-007). | Phase 07 |
+| U-004 | ~~Command delivery transport~~ Resolved by D-008 (polling). | — |
 | U-005 | Share-link authorization model: per-link tokens, expiry, recipient device binding. | Phase 09 |
 | U-006 | Dashboard hosting: same origin as cloud API or separate static host. | Phase 10 |
+| U-007 | Privacy: does the cloud receive per-file paths/sizes/hashes for a collection, or only totals? (Default until decided: totals only, file list fetched from the publisher agent.) | Phase 09 |

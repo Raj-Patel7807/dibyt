@@ -40,6 +40,7 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Area | Location | Status | Evidence |
 |---|---|---|---|
 | Core types, errors, version | `libs/core` | Implemented | `test_core_smoke` |
+| Contract v1: IDs, transfer/command state machines, wire error codes, timestamps | `contracts/v1`, `libs/core/contracts`, dashboard `src/contracts.ts` | Implemented | `ContractV1Test`, `contracts.test.ts` (both checked against `contract.json`) |
 | Manifest scanner, path sanitization, SHA-256 | `libs/manifest` | Implemented | `test_manifest` |
 | Frame codec (24-byte header, CRC32, 16 MiB cap) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
 | TCP socket wrapper, listener, frame send/recv | `libs/networking` | Partial | Loopback frame exchange tested; not used by any app |
@@ -71,7 +72,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | Phase | Scope | Depends on | Exit gate (measurable) | Status |
 |---|---|---|---|---|
 | 00 | Baseline, inventory, doc cleanup | — | This document; misleading claims removed; baseline recorded | Complete |
-| 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Pending |
+| 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Complete |
 | 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Pending |
 | 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Pending |
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Pending |

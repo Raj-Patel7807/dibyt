@@ -23,6 +23,7 @@ file contents.
 | Feature | State |
 |---|---|
 | Collection scan with path sanitization and SHA-256 manifest | Implemented |
+| Contract v1: IDs, transfer and command state machines, error codes ([spec](docs/architecture/CONTRACTS.md)) | Implemented in C++ and TypeScript, tested against `contracts/v1/contract.json` |
 | Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) | Implemented |
 | Staging with SHA-256 verification and atomic rename | Implemented |
 | Parallel transfer engine | Local directory copy only (no network yet) |
@@ -82,6 +83,7 @@ Details: [Architecture](docs/architecture/ARCHITECTURE.md) (target design),
 
 - [Endgame Plan](docs/ENDGAME-PLAN.md) — verified inventory, baseline results, phases
 - [Decision Log](docs/decision.md) — product direction and open decisions
+- [Architecture](docs/architecture/ARCHITECTURE.md) and [Contracts v1](docs/architecture/CONTRACTS.md)
 - [Product Requirements](docs/product/PRD.md)
 - [Protocol Specification](docs/protocol/PROTOCOL.md)
 - [Threat Model](docs/security/THREAT_MODEL.md)
