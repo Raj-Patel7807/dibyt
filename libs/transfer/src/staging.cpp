@@ -1,5 +1,6 @@
 #include "dibyt/transfer/staging.hpp"
 #include "dibyt/manifest/manifest.hpp"
+#include "dibyt/storage/file_sync.hpp"
 #include <chrono>
 #include <random>
 #include <sstream>
@@ -131,7 +132,7 @@ core::ErrorCode StagedFileWriter::flush_to_disk() {
     if (file_stream_.bad()) {
         return core::ErrorCode::kStorageError;
     }
-    return core::ErrorCode::kOk;
+    return storage::sync_file(staging_path_);
 }
 
 core::ErrorCode StagedFileWriter::finalize() {
@@ -139,9 +140,14 @@ core::ErrorCode StagedFileWriter::finalize() {
         return core::ErrorCode::kStorageError;
     }
 
-    // 1. Flush and close staging stream
+    // 1. Flush and close staging stream, then force the bytes to stable storage
     file_stream_.flush();
+    const bool write_failed = file_stream_.bad();
     file_stream_.close();
+    if (write_failed || storage::sync_file(staging_path_) != core::ErrorCode::kOk) {
+        abort();
+        return core::ErrorCode::kStorageError;
+    }
 
     // 2. Validate total byte count against manifest
     if (bytes_written_ != expected_total_size_) {
@@ -181,6 +187,8 @@ core::ErrorCode StagedFileWriter::finalize() {
         abort();
         return core::ErrorCode::kStorageError;
     }
+    // Persist the rename itself
+    (void)storage::sync_directory(final_path_.parent_path());
 
     is_finalized_ = true;
     return core::ErrorCode::kOk;

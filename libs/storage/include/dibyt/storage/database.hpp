@@ -1,17 +1,23 @@
 #pragma once
 
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
-#include <optional>
-#include <memory>
-#include <cstdint>
-#include <filesystem>
+
+#include "dibyt/core/contracts.hpp"
 #include "dibyt/core/error.hpp"
 #include "dibyt/core/types.hpp"
 
+struct sqlite3;
+
 namespace dibyt::storage {
 
+// Persisted task status. Values are stored in SQLite; never renumber.
 enum class TaskStatus : int {
     kUnassigned = 0,
     kLeased = 1,
@@ -22,9 +28,41 @@ enum class TaskStatus : int {
 struct CollectionRecord {
     core::CollectionId id;
     std::string name;
+    std::string root_path;
     uint64_t total_size_bytes{0};
     uint64_t file_count{0};
     uint64_t created_at{0};
+};
+
+struct ManifestRecord {
+    std::string id;
+    core::CollectionId collection_id;
+    uint32_t version{1};
+    uint64_t total_size_bytes{0};
+    uint64_t file_count{0};
+    uint64_t created_at{0};
+};
+
+struct ManifestFileRecord {
+    core::FileId file_id;
+    std::string relative_path;
+    uint64_t size_bytes{0};
+    std::string sha256;
+};
+
+struct TransferRecord {
+    core::SessionId id;
+    std::string collection_id;
+    std::string manifest_id;
+    std::string destination;
+    core::contract::TransferState state{core::contract::TransferState::kQueued};
+    uint64_t bytes_total{0};
+    uint64_t bytes_verified{0};
+    uint64_t files_total{0};
+    uint64_t files_verified{0};
+    std::string error_code;
+    uint64_t created_at{0};
+    uint64_t updated_at{0};
 };
 
 struct TaskRecord {
@@ -37,11 +75,20 @@ struct TaskRecord {
     TaskStatus status{TaskStatus::kUnassigned};
     std::string assigned_worker;
     uint64_t lease_expires_at{0};
+    uint64_t fence_generation{0};
     uint32_t retry_count{0};
 };
 
-// RAII Transaction Manager
+// A forward-only schema step. Versions start at 1 and increase by 1.
+struct Migration {
+    uint32_t version;
+    std::string_view sql;
+};
+
 class Database;
+
+// RAII transaction. Holds the database lock until commit or destruction, so
+// statements from other threads cannot interleave. Nested use becomes a savepoint.
 class Transaction {
 public:
     explicit Transaction(Database& db);
@@ -55,38 +102,73 @@ public:
 
 private:
     Database& db_;
-    bool committed_{false};
+    std::unique_lock<std::recursive_mutex> lock_;
+    core::ErrorCode begin_error_{core::ErrorCode::kOk};
+    bool finished_{false};
 };
 
-// SQLite-first Persistent Metadata and Checkpoint Storage Engine
+// Agent-local metadata and checkpoint store backed by SQLite (WAL, synchronous=FULL).
+// Never stores file contents. Thread-safe: one connection guarded by a recursive mutex.
 class Database {
 public:
+    static constexpr uint32_t kLatestSchemaVersion = 1;
+
     Database() = default;
     ~Database() { close(); }
 
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
 
+    // Opens (creating if needed) and migrates to kLatestSchemaVersion.
+    // Fails if the file was written by a newer schema version.
     [[nodiscard]] core::ErrorCode open(const std::filesystem::path& db_path);
+    [[nodiscard]] core::ErrorCode open_with_migrations(const std::filesystem::path& db_path,
+                                                       std::span<const Migration> migrations);
     void close() noexcept;
 
-    [[nodiscard]] bool is_open() const noexcept { return is_open_; }
-    [[nodiscard]] uint32_t current_schema_version() const noexcept { return schema_version_; }
+    [[nodiscard]] static std::span<const Migration> default_migrations() noexcept;
 
-    // Execute raw SQL statement (DDL / migrations)
-    [[nodiscard]] core::ErrorCode execute(std::string_view sql);
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] uint32_t current_schema_version() const noexcept;
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
 
-    // Schema Migrations Engine
-    [[nodiscard]] core::ErrorCode run_migrations();
+    // Maintenance
+    [[nodiscard]] core::ErrorCode check_integrity();
+    [[nodiscard]] core::ErrorCode backup_to(const std::filesystem::path& dest_path);
 
-    // Collection metadata
+    // Key/value agent metadata (e.g. device id)
+    [[nodiscard]] core::ErrorCode set_metadata(std::string_view key, std::string_view value);
+    [[nodiscard]] core::ErrorCode get_metadata(std::string_view key, std::string& out_value);
+
+    // Collections and immutable manifests
     [[nodiscard]] core::ErrorCode insert_collection(const CollectionRecord& col);
     [[nodiscard]] core::ErrorCode get_collection(const core::CollectionId& id, CollectionRecord& out_col);
+    [[nodiscard]] core::ErrorCode insert_manifest(const ManifestRecord& manifest,
+                                                  std::span<const ManifestFileRecord> files);
+    [[nodiscard]] core::ErrorCode get_manifest(std::string_view id, ManifestRecord& out_manifest);
+    [[nodiscard]] core::ErrorCode list_manifest_files(std::string_view manifest_id,
+                                                      std::vector<ManifestFileRecord>& out_files);
 
-    // Task and Durable Checkpoint records
+    // Transfers (state changes must be legal per contract v1)
+    [[nodiscard]] core::ErrorCode insert_transfer(const TransferRecord& transfer);
+    [[nodiscard]] core::ErrorCode get_transfer(const core::SessionId& id, TransferRecord& out_transfer);
+    [[nodiscard]] core::ErrorCode update_transfer_state(const core::SessionId& id,
+                                                        core::contract::TransferState to,
+                                                        std::string_view error_code = {});
+    [[nodiscard]] core::ErrorCode update_transfer_progress(const core::SessionId& id,
+                                                           uint64_t bytes_verified,
+                                                           uint64_t files_verified);
+
+    // Tasks, checkpoints, leases
     [[nodiscard]] core::ErrorCode insert_task(const TaskRecord& task);
-    [[nodiscard]] core::ErrorCode update_checkpoint(const core::TaskId& id, uint64_t durable_offset);
     [[nodiscard]] core::ErrorCode get_task(const core::TaskId& id, TaskRecord& out_task);
+    [[nodiscard]] core::ErrorCode list_session_tasks(const core::SessionId& session_id,
+                                                     std::vector<TaskRecord>& out_tasks);
+    [[nodiscard]] core::ErrorCode update_checkpoint(const core::TaskId& id, uint64_t durable_offset);
+    [[nodiscard]] core::ErrorCode record_task_lease(const core::TaskId& id, std::string_view worker_id,
+                                                    uint64_t lease_expires_at, uint64_t fence_generation);
+    [[nodiscard]] core::ErrorCode set_task_status(const core::TaskId& id, TaskStatus status,
+                                                  uint32_t retry_count);
     [[nodiscard]] core::ErrorCode lease_next_unassigned_task(
         const core::SessionId& session_id,
         std::string_view worker_id,
@@ -94,20 +176,21 @@ public:
         std::optional<TaskRecord>& out_task
     );
 
-    // Transaction support
+private:
+    friend class Transaction;
+
+    [[nodiscard]] core::ErrorCode execute(std::string_view sql);
+    [[nodiscard]] core::ErrorCode run_migrations(std::span<const Migration> migrations);
+    [[nodiscard]] core::ErrorCode read_schema_version(uint32_t& out_version);
     [[nodiscard]] core::ErrorCode begin_transaction();
     [[nodiscard]] core::ErrorCode commit_transaction();
     [[nodiscard]] core::ErrorCode rollback_transaction();
 
-private:
+    mutable std::recursive_mutex mutex_;
+    sqlite3* db_{nullptr};
     std::filesystem::path path_;
-    bool is_open_{false};
     uint32_t schema_version_{0};
-    bool in_transaction_{false};
-
-    // Internal structured in-memory table mock when native sqlite3 amalgamation is not linked
-    std::vector<CollectionRecord> collections_table_;
-    std::vector<TaskRecord> tasks_table_;
+    uint32_t txn_depth_{0};
 };
 
 } // namespace dibyt::storage

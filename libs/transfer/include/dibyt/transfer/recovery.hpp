@@ -29,6 +29,8 @@ enum class ErrorClassification {
         case core::ErrorCode::kSecurityViolation:
         case core::ErrorCode::kSourceMutated:
         case core::ErrorCode::kStorageError:
+        case core::ErrorCode::kNotFound:
+        case core::ErrorCode::kConflict:
         case core::ErrorCode::kInternalError:
         case core::ErrorCode::kOk:
             return ErrorClassification::kTerminalFatal;

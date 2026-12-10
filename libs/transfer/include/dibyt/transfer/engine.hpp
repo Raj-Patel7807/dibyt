@@ -39,6 +39,9 @@ public:
         const manifest::Manifest& manifest
     );
 
+    // Transfer ID (contract `trf_` ID) recorded in storage by the last execution.
+    [[nodiscard]] const core::SessionId& last_transfer_id() const noexcept { return last_session_id_; }
+
 private:
     void worker_transfer_loop(
         uint32_t worker_idx,
@@ -51,6 +54,7 @@ private:
     storage::Database& db_;
     EngineConfig config_;
     scheduler::TaskScheduler scheduler_;
+    core::SessionId last_session_id_;
 };
 
 } // namespace dibyt::transfer

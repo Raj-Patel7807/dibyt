@@ -1,5 +1,5 @@
 #include "dibyt/transfer/checkpoint.hpp"
-#include <iostream>
+#include "dibyt/storage/file_sync.hpp"
 
 namespace dibyt::transfer {
 
@@ -116,13 +116,17 @@ core::ErrorCode CheckpointStream::write_chunk(
 }
 
 core::ErrorCode CheckpointStream::commit_checkpoint_internal(uint64_t offset) {
-    // 1. Flush OS buffer to disk
+    // 1. Flush the stream buffer and force the bytes to stable storage. The offset
+    //    must never be recorded (or acknowledged) before the data it covers is durable.
     stream_.flush();
     if (stream_.bad()) {
         return core::ErrorCode::kStorageError;
     }
+    if (auto err = storage::sync_file(staging_path_); err != core::ErrorCode::kOk) {
+        return err;
+    }
 
-    // 2. Commit transactionally to SQLite
+    // 2. Commit transactionally to SQLite (WAL, synchronous=FULL)
     storage::Transaction txn(db_);
     auto err = db_.update_checkpoint(task_id_, offset);
     if (err != core::ErrorCode::kOk) {

@@ -81,6 +81,11 @@ public:
         const std::vector<storage::TaskRecord>& tasks
     );
 
+    // Reload a session's tasks from storage after a restart. Leases held by the
+    // previous process are dropped (tasks return to pending, durable offsets kept);
+    // fence generations continue above the highest persisted value.
+    [[nodiscard]] core::ErrorCode restore_session(const core::SessionId& session_id);
+
     // Worker lease acquisition: claims highest-priority available task
     [[nodiscard]] core::ErrorCode acquire_lease(
         std::string_view worker_id,
@@ -112,15 +117,16 @@ public:
 
 private:
     [[nodiscard]] static uint64_t current_epoch_sec() noexcept;
+    [[nodiscard]] core::ErrorCode persist_status(const ScheduledTask& task);
+    void sort_queue();
 
     mutable std::mutex mutex_;
     storage::Database& db_;
     SchedulerConfig config_;
     uint64_t next_fence_generation_{1};
 
-    // In-memory queue with SQLite persistence synchronization
+    // Working set; every lease, completion and failure is written through to storage.
     std::vector<ScheduledTask> task_queue_;
-    std::unordered_map<std::string, uint64_t> worker_active_leases_;
 };
 
 } // namespace dibyt::scheduler

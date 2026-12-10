@@ -228,6 +228,8 @@ std::string_view error_code_to_wire(ErrorCode code) noexcept {
         case ErrorCode::kSecurityViolation: return "security_violation";
         case ErrorCode::kSourceMutated: return "source_mutated";
         case ErrorCode::kTaskLeaseExpired: return "lease_expired";
+        case ErrorCode::kNotFound: return "not_found";
+        case ErrorCode::kConflict: return "conflict";
         case ErrorCode::kInternalError: return "internal_error";
     }
     return "internal_error";

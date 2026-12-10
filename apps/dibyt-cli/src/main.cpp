@@ -80,7 +80,11 @@ int main(int argc, char* argv[]) {
 
         std::filesystem::path db_path = std::filesystem::path(opts.dest_dir) / ".dibyt-staging" / "meta.db";
         dibyt::storage::Database db;
-        (void)db.open(db_path);
+        if (auto db_err = db.open(db_path); db_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Cannot open state database " << db_path.string() << ": "
+                      << dibyt::core::error_code_to_string(db_err) << "\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
+        }
 
         dibyt::transfer::EngineConfig config;
         config.num_workers = opts.workers;
@@ -101,6 +105,7 @@ int main(int argc, char* argv[]) {
         if (opts.json) {
             std::cout << "{\n"
                       << "  \"status\": \"completed\",\n"
+                      << "  \"transfer_id\": \"" << engine.last_transfer_id().value() << "\",\n"
                       << "  \"files_transferred\": " << manifest.files.size() << ",\n"
                       << "  \"destination\": \"" << opts.dest_dir << "\"\n"
                       << "}\n";

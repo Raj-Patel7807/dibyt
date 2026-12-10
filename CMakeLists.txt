@@ -138,8 +138,36 @@ target_compile_features(dibyt_transfer PUBLIC cxx_std_20)
 dibyt_apply_warnings(dibyt_transfer)
 
 # Target 6: Persistent Storage and Metadata Subsystem
+# SQLite amalgamation, pinned and hash-verified (public domain). For offline builds set
+# FETCHCONTENT_SOURCE_DIR_SQLITE3 to an extracted copy of the same archive.
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(sqlite3
+    URL https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+    URL_HASH SHA3_256=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
+)
+FetchContent_MakeAvailable(sqlite3)
+
+find_package(Threads REQUIRED)
+add_library(dibyt_sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
+target_include_directories(dibyt_sqlite3 SYSTEM PUBLIC ${sqlite3_SOURCE_DIR})
+target_compile_definitions(dibyt_sqlite3 PRIVATE
+    SQLITE_THREADSAFE=1
+    SQLITE_DQS=0
+    SQLITE_DEFAULT_FOREIGN_KEYS=1
+    SQLITE_OMIT_LOAD_EXTENSION
+    SQLITE_OMIT_DEPRECATED
+)
+target_link_libraries(dibyt_sqlite3 PUBLIC Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(dibyt_sqlite3 PRIVATE -w)
+endif()
+
 add_library(dibyt_storage STATIC
     libs/storage/src/database.cpp
+    libs/storage/src/file_sync.cpp
 )
 add_library(dibyt::storage ALIAS dibyt_storage)
 
@@ -148,7 +176,7 @@ target_include_directories(dibyt_storage
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/storage/include>
         $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(dibyt_storage PUBLIC dibyt::core)
+target_link_libraries(dibyt_storage PUBLIC dibyt::core PRIVATE dibyt_sqlite3)
 target_compile_features(dibyt_storage PUBLIC cxx_std_20)
 dibyt_apply_warnings(dibyt_storage)
 
@@ -334,6 +362,13 @@ if(DIBYT_BUILD_TESTS)
     target_link_libraries(test_scheduler PRIVATE dibyt::core dibyt::storage dibyt::scheduler)
     dibyt_configure_test(test_scheduler)
     add_test(NAME SchedulerUnitTest COMMAND test_scheduler)
+
+    add_executable(test_restart_recovery
+        tests/unit/transfer/test_restart_recovery.cpp
+    )
+    target_link_libraries(test_restart_recovery PRIVATE dibyt::storage dibyt::scheduler dibyt::transfer)
+    dibyt_configure_test(test_restart_recovery)
+    add_test(NAME RestartRecoveryTest COMMAND test_restart_recovery)
 
     add_executable(test_engine
         tests/unit/transfer/test_engine.cpp

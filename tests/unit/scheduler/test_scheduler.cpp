@@ -14,6 +14,13 @@ int main() {
     dibyt::storage::Database db;
     assert(db.open(temp_db) == dibyt::core::ErrorCode::kOk);
 
+    {
+        dibyt::storage::TransferRecord transfer;
+        transfer.id = dibyt::core::SessionId("sess_01");
+        transfer.destination = "unused";
+        assert(db.insert_transfer(transfer) == dibyt::core::ErrorCode::kOk);
+    }
+
     dibyt::scheduler::SchedulerConfig config;
     config.default_lease_ttl_sec = 2; // Short 2-second lease for testing
     config.max_queue_depth = 100;
@@ -25,16 +32,19 @@ int main() {
     {
         dibyt::storage::TaskRecord t1;
         t1.id = dibyt::core::TaskId("task_small");
+        t1.relative_path = "small.bin";
         t1.total_size = 10240; // 10 KiB
         input_tasks.push_back(t1);
 
         dibyt::storage::TaskRecord t2;
         t2.id = dibyt::core::TaskId("task_huge");
+        t2.relative_path = "huge.bin";
         t2.total_size = 524288000; // 500 MiB
         input_tasks.push_back(t2);
 
         dibyt::storage::TaskRecord t3;
         t3.id = dibyt::core::TaskId("task_med");
+        t3.relative_path = "med.bin";
         t3.total_size = 1048576; // 1 MiB
         input_tasks.push_back(t3);
     }

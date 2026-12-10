@@ -18,6 +18,13 @@ int main() {
     dibyt::storage::Database db;
     assert(db.open(db_path) == dibyt::core::ErrorCode::kOk);
 
+    {
+        dibyt::storage::TransferRecord transfer;
+        transfer.id = dibyt::core::SessionId("sess_chaos");
+        transfer.destination = "unused";
+        assert(db.insert_transfer(transfer) == dibyt::core::ErrorCode::kOk);
+    }
+
     dibyt::storage::TaskRecord task;
     task.id = dibyt::core::TaskId("task_fault_01");
     task.session_id = dibyt::core::SessionId("sess_chaos");

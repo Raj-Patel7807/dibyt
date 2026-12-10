@@ -14,6 +14,8 @@ enum class ErrorCode : int {
     kSecurityViolation,
     kSourceMutated,
     kTaskLeaseExpired,
+    kNotFound,
+    kConflict,
     kInternalError
 };
 
@@ -28,6 +30,8 @@ enum class ErrorCode : int {
         case ErrorCode::kSecurityViolation: return "Filesystem Security Boundary Violation";
         case ErrorCode::kSourceMutated: return "Source File Mutated During Transfer";
         case ErrorCode::kTaskLeaseExpired: return "Task Worker Lease Expired";
+        case ErrorCode::kNotFound: return "Record Not Found";
+        case ErrorCode::kConflict: return "Record Already Exists Or State Conflict";
         case ErrorCode::kInternalError: return "Internal System Invariant Error";
     }
     return "Unknown Error";

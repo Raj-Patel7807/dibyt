@@ -16,15 +16,29 @@ core::ErrorCode TransferEngine::execute_local_parallel_transfer(
         return core::ErrorCode::kOk;
     }
 
-    core::SessionId session_id("sess_" + manifest.collection_name);
+    namespace contract = core::contract;
+    using TS = contract::TransferState;
 
-    // 1. Convert manifest entries to storage tasks
+    // 1. Durable transfer record (state machine per contract v1)
+    core::SessionId session_id(contract::generate_id(contract::IdKind::kTransfer));
+    storage::TransferRecord transfer;
+    transfer.id = session_id;
+    transfer.destination = destination_root.string();
+    transfer.state = TS::kQueued;
+    transfer.bytes_total = manifest.total_size_bytes;
+    transfer.files_total = manifest.files.size();
+    if (auto err = db_.insert_transfer(transfer); err != core::ErrorCode::kOk) {
+        return err;
+    }
+    last_session_id_ = session_id;
+
+    // 2. Convert manifest entries to storage tasks
     std::vector<storage::TaskRecord> tasks;
     tasks.reserve(manifest.files.size());
     for (size_t i = 0; i < manifest.files.size(); ++i) {
         const auto& f = manifest.files[i];
         storage::TaskRecord tr;
-        tr.id = core::TaskId("t_" + std::to_string(i) + "_" + f.id.value());
+        tr.id = core::TaskId(session_id.value() + "_t" + std::to_string(i));
         tr.session_id = session_id;
         tr.file_id = f.id;
         tr.relative_path = f.relative_path;
@@ -34,9 +48,16 @@ core::ErrorCode TransferEngine::execute_local_parallel_transfer(
         tasks.push_back(std::move(tr));
     }
 
-    // 2. Enqueue tasks in dynamic scheduler (applies LPT ordering)
+    // 3. Persist and enqueue tasks in the scheduler (LPT ordering)
     auto err = scheduler_.enqueue_session_tasks(session_id, tasks);
+    if (err == core::ErrorCode::kOk) {
+        err = db_.update_transfer_state(session_id, TS::kConnecting);
+    }
+    if (err == core::ErrorCode::kOk) {
+        err = db_.update_transfer_state(session_id, TS::kTransferring);
+    }
     if (err != core::ErrorCode::kOk) {
+        (void)db_.update_transfer_state(session_id, TS::kFailed, contract::error_code_to_wire(err));
         return err;
     }
 
@@ -62,10 +83,20 @@ core::ErrorCode TransferEngine::execute_local_parallel_transfer(
     }
 
     if (abort_signal.load()) {
+        (void)db_.update_transfer_state(session_id, TS::kFailed,
+                                        contract::error_code_to_wire(core::ErrorCode::kStorageError));
         return core::ErrorCode::kStorageError;
     }
 
-    return core::ErrorCode::kOk;
+    // Every file was SHA-256 verified before its atomic rename.
+    err = db_.update_transfer_progress(session_id, manifest.total_size_bytes, manifest.files.size());
+    if (err == core::ErrorCode::kOk) {
+        err = db_.update_transfer_state(session_id, TS::kVerifying);
+    }
+    if (err == core::ErrorCode::kOk) {
+        err = db_.update_transfer_state(session_id, TS::kCompleted);
+    }
+    return err;
 }
 
 void TransferEngine::worker_transfer_loop(
