@@ -51,6 +51,7 @@ endfunction()
 # Target 1: Core Domain & Primitives Library
 add_library(dibyt_core STATIC
     libs/core/src/core.cpp
+    libs/core/src/contracts.cpp
 )
 add_library(dibyt::core ALIAS dibyt_core)
 
@@ -265,6 +266,16 @@ if(DIBYT_BUILD_TESTS)
     target_link_libraries(test_core_smoke PRIVATE dibyt::core)
     dibyt_configure_test(test_core_smoke)
     add_test(NAME CoreSmokeTest COMMAND test_core_smoke)
+
+    add_executable(test_contracts
+        tests/unit/core/test_contracts.cpp
+    )
+    target_link_libraries(test_contracts PRIVATE dibyt::core)
+    target_include_directories(test_contracts PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+    target_compile_definitions(test_contracts PRIVATE
+        DIBYT_CONTRACT_JSON="${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/contract.json")
+    dibyt_configure_test(test_contracts)
+    add_test(NAME ContractV1Test COMMAND test_contracts)
 
     add_executable(test_cli_parser
         tests/unit/core/test_cli_parser.cpp

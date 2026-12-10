@@ -12,14 +12,6 @@
 
 namespace dibyt::storage {
 
-enum class TransferStatus : int {
-    kCreated = 0,
-    kActive = 1,
-    kCompleted = 2,
-    kFailed = 3,
-    kAborted = 4
-};
-
 enum class TaskStatus : int {
     kUnassigned = 0,
     kLeased = 1,
