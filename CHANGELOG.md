@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- `FilesystemJail` compared paths as strings, so a symlink inside the jail pointing to a sibling directory sharing the jail's name prefix (`/srv/jail` vs `/srv/jail_old`) was accepted. Containment is now checked per path component after resolving symlinks.
+- Docker Compose: the server bound to loopback inside its container (unreachable through the port mapping) and its token file was never mounted; both fixed. The dashboard and its Dockerfile are labelled as placeholders.
 - Sends no longer raise SIGPIPE when a peer disconnects; frame reads enforce a per-call payload cap before allocating.
 - Invalid numeric flags and environment values are reported instead of throwing.
 - Log redaction covers every occurrence of `token=`, `password=`, `secret=` and `Bearer`; JSON log fields are escaped.

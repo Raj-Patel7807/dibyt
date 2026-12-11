@@ -8,6 +8,11 @@ interface EngineStatusResponse {
   total_retries: number;
 }
 
+// Planned management API address (management port 9081, see src/common/config.hpp).
+// apps/api has the router for this endpoint, but no HTTP listener serves it yet, so
+// requests fail until one exists.
+const STATUS_URL = 'http://127.0.0.1:9081/api/v1/status';
+
 export const App: React.FC = () => {
   const [status, setStatus] = useState<EngineStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +23,7 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('http://127.0.0.1:9081/api/v1/status', {
+      const res = await fetch(STATUS_URL, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -31,7 +36,8 @@ export const App: React.FC = () => {
       const data: EngineStatusResponse = await res.json();
       setStatus(data);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to query management API');
+      const reason = err instanceof Error ? err.message : 'request failed';
+      setError(`${reason}. The management API is not served yet (no HTTP listener on ${STATUS_URL}).`);
     } finally {
       setLoading(false);
     }
@@ -41,7 +47,9 @@ export const App: React.FC = () => {
     <div style={{ padding: '2rem', maxWidth: '800px', margin: '0 auto' }}>
       <header style={{ borderBottom: '1px solid #334155', paddingBottom: '1rem', marginBottom: '2rem' }}>
         <h1 style={{ margin: 0, fontSize: '1.75rem', color: '#38bdf8' }}>Dibyt Management Console</h1>
-        <p style={{ margin: '0.25rem 0 0', color: '#94a3b8' }}>Real-time Transfer Monitoring & Telemetry</p>
+        <p style={{ margin: '0.25rem 0 0', color: '#94a3b8' }}>
+          Preview: status view for the planned management API. No HTTP listener serves it yet.
+        </p>
       </header>
 
       <section style={{ background: '#1e293b', padding: '1.5rem', borderRadius: '8px', marginBottom: '1.5rem' }}>

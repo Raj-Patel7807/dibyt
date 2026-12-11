@@ -30,7 +30,8 @@ file contents.
 | Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
 | Parallel transfer engine | Local directory copy only (no network yet) |
 | `dibyt-server` data plane: token handshake, manifest serving, limits, timeouts, graceful shutdown | Implemented (no file bytes served yet) |
-| REST API, dashboard | Placeholders; no running HTTP service |
+| Management API (`apps/api`) | In-process router only: `/health`, `/api/v1/status` (bearer auth). No HTTP listener; status counters are never recorded, so they read 0 |
+| Dashboard (`apps/dashboard`) | Placeholder page that calls `http://127.0.0.1:9081/api/v1/status`, which nothing serves yet; lint, tests and build pass |
 | Cloud accounts, devices, share links, remote commands | Not started |
 
 ## Repository layout
@@ -90,6 +91,18 @@ dibyt status [--json]
 ```
 
 Remote fetch, share links, and pause/resume are planned; see the [Endgame Plan](docs/ENDGAME-PLAN.md).
+
+## Docker Compose
+
+```bash
+printf '%s\n' "<a token of 16+ characters>" > deploy/compose/tokens   # git-ignored
+docker compose up -d --build
+```
+
+- `dibyt-server` works: the DFP/1 data plane on `127.0.0.1:9080` with the state database in the
+  `dibyt_data` volume. Without `deploy/compose/tokens` it refuses to start.
+- `dibyt-dashboard` is a placeholder: it serves the static page on `127.0.0.1:3000`, but the page's
+  API requests fail because no management API listener exists yet.
 
 ## Server (current behavior)
 

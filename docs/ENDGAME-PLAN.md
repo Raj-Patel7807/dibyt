@@ -51,14 +51,14 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Transfer engine | `src/common/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
 | Retry classification / backoff | `src/common/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `src/common/logger`, `src/common/config` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
-| Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; no TLS |
-| REST router | `apps/api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet |
+| Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; jail containment is checked per path component after resolving symlinks (`test_security`); no TLS |
+| REST router | `apps/api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet; `MetricsRegistry` counters it reports are never recorded |
 | Data-plane server | `src/server`, `apps/server` | Implemented (manifest only) | Bounded sessions, handshake with token auth, manifest serving from SQLite, timeouts, graceful SIGINT/SIGTERM; `DataPlaneServerIntegrationTest`. No file bytes served yet (Phase 04) |
 | CLI `publish` | `apps/client` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
 | CLI `fetch` | `apps/client` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
 | CLI `status` | `apps/client` | Stub | Always prints "idle" |
-| Web dashboard | `apps/dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves; contract mirror is tested |
-| Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Unverified | Updated to the server's real flags and env; image not built in this phase |
+| Web dashboard | `apps/dashboard` | Stub | Single page that requests `127.0.0.1:9081/api/v1/status`, which nothing serves (the page says so); contract mirror is tested |
+| Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Partial | Compose verified locally: both images build; server starts, listens and is reachable on host `127.0.0.1:9080`, refuses to start without a token; dashboard serves its page on `127.0.0.1:3000` (placeholder). systemd unit not exercised |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | — | Not started | |
 | Cloud accounts, devices, metadata API | — | Not started | |

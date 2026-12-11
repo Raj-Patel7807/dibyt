@@ -38,7 +38,9 @@ struct HttpResponse {
     std::string body;
 };
 
-// Dispatcher for versioned REST API (/api/v1)
+// Dispatcher for the versioned management API (/api/v1). In-process only: no HTTP
+// listener uses it yet, so the dashboard's requests to port 9081 cannot succeed.
+// /api/v1/status reports MetricsRegistry counters, which nothing records yet (all 0).
 class RestApiRouter {
 public:
     explicit RestApiRouter(storage::Database& db, security::AuthManager& auth);
