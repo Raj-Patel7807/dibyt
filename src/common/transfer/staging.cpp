@@ -1,6 +1,9 @@
 #include "common/transfer/staging.hpp"
 #include "common/manifest/manifest.hpp"
+#include "common/security/auth.hpp"
 #include "common/storage/file_sync.hpp"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <random>
 #include <sstream>
@@ -29,6 +32,8 @@ std::string generate_random_tag() {
 StagedFileWriter::StagedFileWriter(StagedFileWriter&& other) noexcept
     : staging_path_(std::move(other.staging_path_)),
       final_path_(std::move(other.final_path_)),
+      destination_root_(std::move(other.destination_root_)),
+      relative_path_(std::move(other.relative_path_)),
       expected_sha256_hex_(std::move(other.expected_sha256_hex_)),
       expected_total_size_(other.expected_total_size_),
       bytes_written_(other.bytes_written_),
@@ -43,6 +48,8 @@ StagedFileWriter& StagedFileWriter::operator=(StagedFileWriter&& other) noexcept
         abort();
         staging_path_ = std::move(other.staging_path_);
         final_path_ = std::move(other.final_path_);
+        destination_root_ = std::move(other.destination_root_);
+        relative_path_ = std::move(other.relative_path_);
         expected_sha256_hex_ = std::move(other.expected_sha256_hex_);
         expected_total_size_ = other.expected_total_size_;
         bytes_written_ = other.bytes_written_;
@@ -75,16 +82,31 @@ core::ErrorCode StagedFileWriter::open(
         return err;
     }
 
-    std::error_code ec;
-    final_path_ = destination_root / std::filesystem::path(sanitized_rel);
+    // The staging folder belongs to Dibyt; a file must never be written into it
+    // (compared ignoring ASCII case, for case-insensitive filesystems).
+    std::string first = sanitized_rel.substr(0, sanitized_rel.find('/'));
+    std::transform(first.begin(), first.end(), first.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (first == kStagingDirName) {
+        return core::ErrorCode::kSecurityViolation;
+    }
+
+    // The final path must stay inside the destination even after resolving symlinks
+    // already present there (e.g. "dest/sub" linking to "/etc").
+    destination_root_ = destination_root;
+    relative_path_ = sanitized_rel;
+    if (auto jail_err = resolve_final_path(); jail_err != core::ErrorCode::kOk) {
+        return jail_err;
+    }
 
     // Collision check: default policy strictly forbids silent overwrite
+    std::error_code ec;
     if (std::filesystem::exists(final_path_, ec) && policy_ == OverwritePolicy::kDisallow) {
-        return core::ErrorCode::kStorageError;
+        return core::ErrorCode::kConflict;
     }
 
     // Ensure staging directory exists within the SAME destination root to guarantee atomic rename
-    std::filesystem::path staging_dir = destination_root / ".dibyt-staging";
+    std::filesystem::path staging_dir = destination_root / kStagingDirName;
     std::filesystem::create_directories(staging_dir, ec);
     if (ec) {
         return core::ErrorCode::kStorageError;
@@ -169,29 +191,65 @@ core::ErrorCode StagedFileWriter::finalize() {
         return core::ErrorCode::kIntegrityMismatch;
     }
 
-    // 5. Create final destination parent directories if needed
+    // 5. Create final destination parent directories, then check again that the
+    //    final path is still inside the destination (a symlink may have appeared).
     std::error_code ec;
     std::filesystem::create_directories(final_path_.parent_path(), ec);
     if (ec) {
         abort();
         return core::ErrorCode::kStorageError;
     }
-
-    // 6. Atomic filesystem rename
-    if (policy_ == OverwritePolicy::kOverwrite && std::filesystem::exists(final_path_, ec)) {
-        std::filesystem::remove(final_path_, ec);
+    if (auto jail_err = resolve_final_path(); jail_err != core::ErrorCode::kOk) {
+        abort();
+        return jail_err;
     }
 
-    std::filesystem::rename(staging_path_, final_path_, ec);
-    if (ec) {
+    // 6. Atomic publish of the verified file
+    if (auto err_move = move_into_place(); err_move != core::ErrorCode::kOk) {
         abort();
-        return core::ErrorCode::kStorageError;
+        return err_move;
     }
     // Persist the rename itself
     (void)storage::sync_directory(final_path_.parent_path());
 
     is_finalized_ = true;
     return core::ErrorCode::kOk;
+}
+
+core::ErrorCode StagedFileWriter::resolve_final_path() {
+    std::filesystem::path resolved;
+    if (security::FilesystemJail(destination_root_).resolve_safe_path(relative_path_, resolved) !=
+        core::ErrorCode::kOk) {
+        return core::ErrorCode::kSecurityViolation;
+    }
+    final_path_ = std::move(resolved);
+    return core::ErrorCode::kOk;
+}
+
+core::ErrorCode StagedFileWriter::move_into_place() {
+    std::error_code ec;
+    if (policy_ == OverwritePolicy::kOverwrite) {
+        // rename() replaces an existing file in one atomic step.
+        std::filesystem::rename(staging_path_, final_path_, ec);
+        return ec ? core::ErrorCode::kStorageError : core::ErrorCode::kOk;
+    }
+
+    // No overwrite: a hard link fails if the target exists, so a file created by
+    // someone else after open() is never replaced. Then drop the staging name.
+    std::filesystem::create_hard_link(staging_path_, final_path_, ec);
+    if (ec == std::errc::file_exists) {
+        return core::ErrorCode::kConflict;
+    }
+    if (!ec) {
+        std::filesystem::remove(staging_path_, ec);
+        return core::ErrorCode::kOk; // a leftover staging name is harmless
+    }
+    // Filesystems without hard links: check, then rename (small race window).
+    if (std::filesystem::exists(final_path_, ec)) {
+        return core::ErrorCode::kConflict;
+    }
+    std::filesystem::rename(staging_path_, final_path_, ec);
+    return ec ? core::ErrorCode::kStorageError : core::ErrorCode::kOk;
 }
 
 void StagedFileWriter::abort() noexcept {

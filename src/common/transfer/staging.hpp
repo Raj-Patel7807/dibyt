@@ -12,6 +12,9 @@
 
 namespace dibyt::transfer {
 
+// Folder inside every destination that holds partial files and receiver state.
+inline constexpr std::string_view kStagingDirName = ".dibyt-staging";
+
 enum class OverwritePolicy {
     kDisallow,      // Reject and abort if target file already exists (default secure)
     kOverwrite      // Atomically replace existing destination file
@@ -29,7 +32,9 @@ public:
     StagedFileWriter(StagedFileWriter&&) noexcept;
     StagedFileWriter& operator=(StagedFileWriter&&) noexcept;
 
-    // Initialize temporary staging file in staging directory on same filesystem root
+    // Initialize temporary staging file in staging directory on same filesystem root.
+    // Errors: kSecurityViolation (path escapes the destination or names the staging
+    // folder), kConflict (target exists and policy is kDisallow), kStorageError.
     [[nodiscard]] core::ErrorCode open(
         const std::filesystem::path& destination_root,
         std::string_view relative_target_path,
@@ -55,8 +60,13 @@ public:
     [[nodiscard]] const std::filesystem::path& final_path() const noexcept { return final_path_; }
 
 private:
+    [[nodiscard]] core::ErrorCode resolve_final_path();
+    [[nodiscard]] core::ErrorCode move_into_place();
+
     std::filesystem::path staging_path_;
     std::filesystem::path final_path_;
+    std::filesystem::path destination_root_;
+    std::string relative_path_;
     std::string expected_sha256_hex_;
     uint64_t expected_total_size_{0};
     uint64_t bytes_written_{0};
