@@ -91,7 +91,23 @@ CREATE TABLE tasks (
 CREATE INDEX idx_tasks_session_status ON tasks(session_id, status);
 )sql";
 
-constexpr std::array<Migration, 1> kMigrations{{{1, kMigrationV1}}};
+// v2 (Phase 05): where a transfer reads from, pause/cancel requests, and a SHA-256 per
+// checkpointed block so a resume can prove which staged bytes are still intact.
+constexpr std::string_view kMigrationV2 = R"sql(
+ALTER TABLE transfers ADD COLUMN source TEXT NOT NULL DEFAULT '';
+ALTER TABLE transfers ADD COLUMN requested_action TEXT NOT NULL DEFAULT ''
+    CHECK (requested_action IN ('', 'pause', 'cancel'));
+
+CREATE TABLE task_blocks (
+    task_id      TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    start_offset INTEGER NOT NULL CHECK (start_offset >= 0),
+    end_offset   INTEGER NOT NULL CHECK (end_offset > start_offset),
+    sha256       TEXT NOT NULL CHECK (length(sha256) = 64),
+    PRIMARY KEY (task_id, start_offset)
+) STRICT;
+)sql";
+
+constexpr std::array<Migration, 2> kMigrations{{{1, kMigrationV1}, {2, kMigrationV2}}};
 
 constexpr std::string_view kTaskColumns =
     "id, session_id, file_id, relative_path, total_size, durable_offset, status, "
@@ -99,7 +115,7 @@ constexpr std::string_view kTaskColumns =
 
 constexpr std::string_view kTransferColumns =
     "id, collection_id, manifest_id, destination, state, bytes_total, bytes_verified, "
-    "files_total, files_verified, error_code, created_at, updated_at";
+    "files_total, files_verified, error_code, created_at, updated_at, source, requested_action";
 
 uint64_t now_epoch_sec() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -208,6 +224,8 @@ bool read_transfer(const Statement& s, TransferRecord& t) {
     t.error_code = s.text(9);
     t.created_at = s.u64(10);
     t.updated_at = s.u64(11);
+    t.source = s.text(12);
+    t.requested_action = s.text(13);
     return true;
 }
 
@@ -698,7 +716,8 @@ ErrorCode Database::insert_transfer(const TransferRecord& t) {
     const uint64_t now = now_epoch_sec();
     Statement s(db_, "INSERT INTO transfers (id, collection_id, manifest_id, destination, state, "
                      "bytes_total, bytes_verified, files_total, files_verified, error_code, "
-                     "created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)");
+                     "created_at, updated_at, source) "
+                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)");
     s.bind(1, t.id.value());
     s.bind(2, t.collection_id);
     s.bind(3, t.manifest_id);
@@ -711,6 +730,7 @@ ErrorCode Database::insert_transfer(const TransferRecord& t) {
     s.bind(10, t.error_code);
     s.bind(11, t.created_at != 0 ? t.created_at : now);
     s.bind(12, now);
+    s.bind(13, t.source);
     return run(s);
 }
 
@@ -851,12 +871,12 @@ ErrorCode Database::update_checkpoint(const core::TaskId& id, uint64_t durable_o
     if (durable_offset < task.durable_offset) {
         return ErrorCode::kConflict; // durable progress never moves backwards
     }
-    Statement s(db_, "UPDATE tasks SET durable_offset = ?1, status = ?2, updated_at = ?3 WHERE id = ?4");
+    // Reaching the full size does not complete the task: that happens only after the
+    // file is verified and moved into place (TaskScheduler::complete_task).
+    Statement s(db_, "UPDATE tasks SET durable_offset = ?1, updated_at = ?2 WHERE id = ?3");
     s.bind(1, durable_offset);
-    s.bind(2, static_cast<uint64_t>(durable_offset == task.total_size ? TaskStatus::kCompleted
-                                                                      : task.status));
-    s.bind(3, now_epoch_sec());
-    s.bind(4, id.value());
+    s.bind(2, now_epoch_sec());
+    s.bind(3, id.value());
     if (const auto err = run(s); err != ErrorCode::kOk) {
         return err;
     }
@@ -902,6 +922,93 @@ ErrorCode Database::set_task_status(const core::TaskId& id, TaskStatus status, u
         return err;
     }
     return sqlite3_changes(db_) == 1 ? ErrorCode::kOk : ErrorCode::kNotFound;
+}
+
+// ---- Phase 05: transfer control and verified blocks --------------------------------
+
+ErrorCode Database::set_requested_action(const core::SessionId& id, std::string_view action) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    if (action != "" && action != "pause" && action != "cancel") {
+        return ErrorCode::kInvalidArgument;
+    }
+    Statement s(db_, "UPDATE transfers SET requested_action = ?1, updated_at = ?2 WHERE id = ?3");
+    s.bind(1, action);
+    s.bind(2, now_epoch_sec());
+    s.bind(3, id.value());
+    if (const auto err = run(s); err != ErrorCode::kOk) {
+        return err;
+    }
+    return sqlite3_changes(db_) == 1 ? ErrorCode::kOk : ErrorCode::kNotFound;
+}
+
+ErrorCode Database::commit_block(const core::TaskId& id, uint64_t start_offset, uint64_t end_offset,
+                                 std::string_view sha256) {
+    Transaction txn(*this);
+    TaskRecord task;
+    if (const auto err = get_task(id, task); err != ErrorCode::kOk) {
+        return err;
+    }
+    // Blocks are contiguous: each one starts where durable progress ends.
+    if (start_offset != task.durable_offset || end_offset <= start_offset) {
+        return ErrorCode::kConflict;
+    }
+    Statement s(db_, "INSERT INTO task_blocks (task_id, start_offset, end_offset, sha256) "
+                     "VALUES (?1, ?2, ?3, ?4)");
+    s.bind(1, id.value());
+    s.bind(2, start_offset);
+    s.bind(3, end_offset);
+    s.bind(4, sha256);
+    if (const auto err = run(s); err != ErrorCode::kOk) {
+        return err;
+    }
+    if (const auto err = update_checkpoint(id, end_offset); err != ErrorCode::kOk) {
+        return err;
+    }
+    return txn.commit();
+}
+
+ErrorCode Database::list_blocks(const core::TaskId& id, std::vector<BlockRecord>& out_blocks) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    out_blocks.clear();
+    Statement s(db_, "SELECT start_offset, end_offset, sha256 FROM task_blocks WHERE task_id = ?1 "
+                     "ORDER BY start_offset");
+    s.bind(1, id.value());
+    int rc = SQLITE_ROW;
+    while ((rc = s.step()) == SQLITE_ROW) {
+        out_blocks.push_back({s.u64(0), s.u64(1), s.text(2)});
+    }
+    return rc == SQLITE_DONE ? ErrorCode::kOk : map_rc(rc);
+}
+
+ErrorCode Database::rewind_checkpoint(const core::TaskId& id, uint64_t offset) {
+    Transaction txn(*this);
+    TaskRecord task;
+    if (const auto err = get_task(id, task); err != ErrorCode::kOk) {
+        return err;
+    }
+    if (offset > task.durable_offset) {
+        return ErrorCode::kInvalidArgument; // only backwards; forward goes through commit_block
+    }
+    Statement del(db_, "DELETE FROM task_blocks WHERE task_id = ?1 AND end_offset > ?2");
+    del.bind(1, id.value());
+    del.bind(2, offset);
+    if (const auto err = run(del); err != ErrorCode::kOk) {
+        return err;
+    }
+    Statement upd(db_, "UPDATE tasks SET durable_offset = ?1, updated_at = ?2 WHERE id = ?3");
+    upd.bind(1, offset);
+    upd.bind(2, now_epoch_sec());
+    upd.bind(3, id.value());
+    if (const auto err = run(upd); err != ErrorCode::kOk) {
+        return err;
+    }
+    return txn.commit();
 }
 
 } // namespace dibyt::storage

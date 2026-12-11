@@ -62,6 +62,8 @@ struct TransferRecord {
     std::string error_code;
     uint64_t created_at{0};
     uint64_t updated_at{0};
+    std::string source;           // where bytes come from: "host:port" or a local folder
+    std::string requested_action; // "", "pause" or "cancel" (set by another process)
 };
 
 struct TaskRecord {
@@ -76,6 +78,13 @@ struct TaskRecord {
     uint64_t lease_expires_at{0};
     uint64_t fence_generation{0};
     uint32_t retry_count{0};
+};
+
+// SHA-256 of staged bytes [start_offset, end_offset) of a task, recorded at a checkpoint.
+struct BlockRecord {
+    uint64_t start_offset{0};
+    uint64_t end_offset{0};
+    std::string sha256;
 };
 
 // A forward-only schema step. Versions start at 1 and increase by 1.
@@ -110,7 +119,7 @@ private:
 // Never stores file contents. Thread-safe: one connection guarded by a recursive mutex.
 class Database {
 public:
-    static constexpr uint32_t kLatestSchemaVersion = 1;
+    static constexpr uint32_t kLatestSchemaVersion = 2;
 
     Database() = default;
     ~Database() { close(); }
@@ -174,6 +183,18 @@ public:
                                                     uint64_t lease_expires_at, uint64_t fence_generation);
     [[nodiscard]] core::ErrorCode set_task_status(const core::TaskId& id, TaskStatus status,
                                                   uint32_t retry_count);
+
+    // Pause/cancel requests for a running transfer ("" clears). kNotFound if unknown.
+    [[nodiscard]] core::ErrorCode set_requested_action(const core::SessionId& id, std::string_view action);
+
+    // Records a verified block and advances durable_offset to end_offset in one
+    // transaction. start_offset must equal the current durable_offset (kConflict).
+    [[nodiscard]] core::ErrorCode commit_block(const core::TaskId& id, uint64_t start_offset,
+                                               uint64_t end_offset, std::string_view sha256);
+    [[nodiscard]] core::ErrorCode list_blocks(const core::TaskId& id, std::vector<BlockRecord>& out_blocks);
+    // Moves durable progress back to `offset` and forgets blocks past it. Used only when
+    // a resume finds staged bytes that no longer match their recorded SHA-256.
+    [[nodiscard]] core::ErrorCode rewind_checkpoint(const core::TaskId& id, uint64_t offset);
 
 private:
     friend class Transaction;

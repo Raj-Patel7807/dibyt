@@ -147,8 +147,36 @@ void test_fresh_database_and_records() {
     TaskRecord task;
     assert(db.get_task(TaskId("t_1"), task) == ErrorCode::kOk);
     assert(task.durable_offset == 400 && task.status == TaskStatus::kUnassigned);
+    // Reaching the full size is not completion: the file is not verified yet.
     assert(db.update_checkpoint(TaskId("t_1"), 1000) == ErrorCode::kOk);
-    assert(db.get_task(TaskId("t_1"), task) == ErrorCode::kOk && task.status == TaskStatus::kCompleted);
+    assert(db.get_task(TaskId("t_1"), task) == ErrorCode::kOk && task.status == TaskStatus::kUnassigned);
+
+    // Verified blocks: contiguous only, recorded with the checkpoint, rewind drops later ones.
+    assert(db.insert_task(make_task("t_blk", "trf_1", "blk.bin", 300)) == ErrorCode::kOk);
+    const std::string h1(64, '1');
+    const std::string h2(64, '2');
+    assert(db.commit_block(TaskId("t_blk"), 0, 100, h1) == ErrorCode::kOk);
+    assert(db.commit_block(TaskId("t_blk"), 50, 150, h2) == ErrorCode::kConflict); // overlaps
+    assert(db.commit_block(TaskId("t_blk"), 100, 100, h2) == ErrorCode::kConflict); // empty
+    assert(db.commit_block(TaskId("t_blk"), 100, 250, h2) == ErrorCode::kOk);
+    std::vector<dibyt::storage::BlockRecord> blocks;
+    assert(db.list_blocks(TaskId("t_blk"), blocks) == ErrorCode::kOk && blocks.size() == 2);
+    assert(blocks[1].start_offset == 100 && blocks[1].end_offset == 250 && blocks[1].sha256 == h2);
+    assert(db.get_task(TaskId("t_blk"), task) == ErrorCode::kOk && task.durable_offset == 250);
+    assert(db.rewind_checkpoint(TaskId("t_blk"), 260) == ErrorCode::kInvalidArgument);
+    assert(db.rewind_checkpoint(TaskId("t_blk"), 100) == ErrorCode::kOk);
+    assert(db.list_blocks(TaskId("t_blk"), blocks) == ErrorCode::kOk && blocks.size() == 1);
+    assert(db.get_task(TaskId("t_blk"), task) == ErrorCode::kOk && task.durable_offset == 100);
+
+    // Pause/cancel requests
+    assert(db.set_requested_action(SessionId("trf_1"), "pause") == ErrorCode::kOk);
+    assert(db.set_requested_action(SessionId("trf_1"), "pause") == ErrorCode::kOk); // duplicate is fine
+    assert(db.set_requested_action(SessionId("trf_1"), "explode") == ErrorCode::kInvalidArgument);
+    assert(db.set_requested_action(SessionId("trf_missing"), "cancel") == ErrorCode::kNotFound);
+    TransferRecord requested;
+    assert(db.get_transfer(SessionId("trf_1"), requested) == ErrorCode::kOk);
+    assert(requested.requested_action == "pause");
+    assert(db.set_requested_action(SessionId("trf_1"), "") == ErrorCode::kOk);
 
     // Status changes away from leased clear the lease owner
     assert(db.insert_task(make_task("t_small", "trf_1", "s.bin", 10)) == ErrorCode::kOk);
@@ -230,28 +258,37 @@ void test_migrations() {
         assert(db.insert_transfer(make_transfer("trf_keep")) == ErrorCode::kOk);
     }
 
-    // A failing migration rolls back and leaves version 1 intact
+    // Test migrations go one step past the real schema.
+    const uint32_t latest = Database::kLatestSchemaVersion;
+    const auto with_extra = [](std::string_view sql) {
+        std::vector<Migration> list(Database::default_migrations().begin(),
+                                    Database::default_migrations().end());
+        list.push_back({Database::kLatestSchemaVersion + 1, sql});
+        return list;
+    };
+
+    // A failing migration rolls back and leaves the current version intact
     {
-        const std::array<Migration, 2> bad{{Database::default_migrations()[0], {2, kBadV2}}};
+        const auto bad = with_extra(kBadV2);
         Database db;
         assert(db.open_with_migrations(db_path, bad) == ErrorCode::kStorageError);
         assert(!db.is_open());
-        assert(db.open(db_path) == ErrorCode::kOk && db.current_schema_version() == 1);
+        assert(db.open(db_path) == ErrorCode::kOk && db.current_schema_version() == latest);
     }
 
     // Forward migration applies once and preserves data
-    const std::array<Migration, 2> v2{{Database::default_migrations()[0], {2, kV2}}};
+    const auto next = with_extra(kV2);
     {
         Database db;
-        assert(db.open_with_migrations(db_path, v2) == ErrorCode::kOk);
-        assert(db.current_schema_version() == 2);
+        assert(db.open_with_migrations(db_path, next) == ErrorCode::kOk);
+        assert(db.current_schema_version() == latest + 1);
         TransferRecord tr;
         assert(db.get_transfer(SessionId("trf_keep"), tr) == ErrorCode::kOk);
     }
     {
         Database db;
-        assert(db.open_with_migrations(db_path, v2) == ErrorCode::kOk); // idempotent reopen
-        assert(db.current_schema_version() == 2);
+        assert(db.open_with_migrations(db_path, next) == ErrorCode::kOk); // idempotent reopen
+        assert(db.current_schema_version() == latest + 1);
     }
 
     // An older binary refuses a newer schema instead of corrupting it
