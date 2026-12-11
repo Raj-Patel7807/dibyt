@@ -83,6 +83,46 @@ jobs:
       - name: Build
         run: npm --prefix apps/dashboard run build
 
+  cloud:
+    name: Cloud API (Typecheck / Test with PostgreSQL)
+    runs-on: ubuntu-22.04
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dibyt
+          POSTGRES_PASSWORD: dibyt-ci-only
+          POSTGRES_DB: dibyt
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dibyt"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: apps/cloud/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix apps/cloud ci
+
+      - name: Typecheck
+        run: npm --prefix apps/cloud run typecheck
+
+      - name: Test
+        env:
+          TEST_DATABASE_URL: postgres://dibyt:dibyt-ci-only@127.0.0.1:5432/dibyt
+        run: npm --prefix apps/cloud test
+
   containers:
     name: Docker Builds
     runs-on: ubuntu-22.04
