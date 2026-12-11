@@ -24,7 +24,12 @@ struct EngineConfig {
     uint32_t chunk_size_bytes{262144}; // 256 KiB; remote reads are capped at kMaxChunkBytes
     uint64_t checkpoint_interval_bytes{1048576}; // 1 MiB
     OverwritePolicy overwrite_policy{OverwritePolicy::kDisallow};
+    // Called once the transfer is recorded (new or resumed), before any byte moves.
+    std::function<void(const core::SessionId&)> on_started;
 };
+
+// How a run ended when it returned kOk.
+enum class TransferOutcome { kCompleted, kPaused, kCanceled };
 
 // Where a worker reads file bytes from: a local folder or a remote dibyt-server.
 // Each worker owns its own source, so implementations need no locking.
@@ -37,8 +42,16 @@ public:
                                                std::span<uint8_t> out, size_t& out_read) = 0;
 };
 
-// Parallel transfer of a manifest into a destination folder. Every file is written to
-// staging, checked against its manifest SHA-256, then moved into place atomically.
+// Parallel, resumable transfer of a manifest into a destination folder.
+//
+// Every file is staged in `.dibyt-staging/task_<id>.part` with checkpointed, hashed
+// blocks, checked against its manifest SHA-256, then moved into place atomically.
+// While a run is active it holds the transfer's lock and polls the database for
+// pause/cancel requests (from `request_control`, i.e. another process):
+//   pause  -> workers stop after their current chunk, checkpoint, give leases back;
+//             state `paused`. A later resume_transfer continues from verified bytes.
+//   cancel -> workers stop; partial files of unfinished tasks are deleted; state
+//             `canceled`. Files already moved into place are kept.
 class TransferEngine {
 public:
     TransferEngine(storage::Database& db, EngineConfig config = {});
@@ -63,8 +76,35 @@ public:
         manifest::Manifest& out_manifest
     );
 
-    // Transfer ID (contract `trf_` ID) recorded in storage by the last execution.
+    // Continues a paused, failed or interrupted (crashed) transfer recorded in this
+    // destination's database. The source must still offer the same manifest
+    // (kSourceMutated otherwise). Completed files are checked to still exist with
+    // their size; staged bytes are re-verified block by block. kConflict if the
+    // transfer is completed, canceled, or running in another process.
+    [[nodiscard]] core::ErrorCode resume_transfer(
+        const core::SessionId& transfer_id,
+        const std::filesystem::path& destination_root,
+        const std::string& token, // remote transfers only; host and port come from the record
+        manifest::Manifest& out_manifest
+    );
+
+    // Asks the running transfer to stop (same process, e.g. a signal handler thread).
+    void request_pause() noexcept;
+    void request_cancel() noexcept;
+
+    // Pause or cancel a transfer of this destination (`action` is "pause" or "cancel").
+    // If it is running in another process, the request is recorded and that process
+    // acts on it within a moment; otherwise it is applied here. Repeating a command is
+    // safe. kConflict if the transfer's state does not allow it (e.g. completed).
+    [[nodiscard]] static core::ErrorCode request_control(storage::Database& db,
+                                                         const core::SessionId& transfer_id,
+                                                         const std::filesystem::path& destination_root,
+                                                         std::string_view action, std::string& out_message);
+
     [[nodiscard]] const core::SessionId& last_transfer_id() const noexcept { return last_session_id_; }
+    [[nodiscard]] TransferOutcome last_outcome() const noexcept { return outcome_; }
+    // Bytes read from the source during the last run (a resume reads only what is missing).
+    [[nodiscard]] uint64_t bytes_transferred() const noexcept { return bytes_transferred_.load(); }
     // Server message for the last remote failure, if the server sent one.
     [[nodiscard]] const std::string& last_remote_error() const noexcept { return last_remote_error_; }
 
@@ -77,21 +117,29 @@ private:
         std::atomic<int> error{static_cast<int>(core::ErrorCode::kOk)};
     };
 
-    [[nodiscard]] core::ErrorCode run(storage::TransferRecord transfer,
-                                      const std::filesystem::path& destination_root,
-                                      const manifest::Manifest& manifest, const SourceFactory& make_source);
+    [[nodiscard]] core::ErrorCode start(storage::TransferRecord transfer,
+                                        const std::filesystem::path& destination_root,
+                                        const manifest::Manifest& manifest, const SourceFactory& make_source);
+    [[nodiscard]] core::ErrorCode execute(const core::SessionId& id, const std::filesystem::path& destination_root,
+                                          const manifest::Manifest& manifest, uint32_t already_completed,
+                                          const SourceFactory& make_source);
     void worker_loop(uint32_t worker_idx, const std::filesystem::path& destination_root,
                      const SourceFactory& make_source, RunState& state);
     [[nodiscard]] core::ErrorCode copy_file(ChunkSource& source, scheduler::LeaseToken& lease,
                                             const scheduler::ScheduledTask& task,
                                             const std::filesystem::path& destination_root,
-                                            std::vector<uint8_t>& buffer, const RunState& state);
+                                            std::vector<uint8_t>& buffer, const RunState& state,
+                                            bool& out_stopped);
+    [[nodiscard]] bool stop_requested() const noexcept;
 
     storage::Database& db_;
     EngineConfig config_;
     scheduler::TaskScheduler scheduler_;
     core::SessionId last_session_id_;
     std::string last_remote_error_;
+    TransferOutcome outcome_{TransferOutcome::kCompleted};
+    std::atomic<uint64_t> bytes_transferred_{0};
+    std::atomic<int> stop_request_{0}; // 0 none, 1 pause, 2 cancel (cancel wins)
     // Manifest SHA-256 per relative path; read-only while workers run.
     std::unordered_map<std::string, std::string> expected_sha256_;
 };
