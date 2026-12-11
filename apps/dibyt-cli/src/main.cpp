@@ -1,10 +1,106 @@
 #include <iostream>
 #include <filesystem>
+#include <vector>
 #include "cli_parser.hpp"
+#include "dibyt/core/contracts.hpp"
 #include "dibyt/core/version.hpp"
 #include "dibyt/manifest/manifest.hpp"
 #include "dibyt/storage/database.hpp"
 #include "dibyt/transfer/engine.hpp"
+
+namespace {
+
+struct PublishResult {
+    std::string collection_id;
+    std::string manifest_id;
+    uint32_t version{1};
+};
+
+// Records the scanned manifest in the local state database so dibyt-server can serve
+// it. Without --collection a new collection is created; with it, the manifest becomes
+// the next version of that collection. All writes commit atomically.
+dibyt::core::ErrorCode persist_manifest(const std::string& db_path,
+                                        const std::string& existing_collection,
+                                        const std::string& root_path,
+                                        const dibyt::manifest::Manifest& manifest,
+                                        PublishResult& out, std::string& out_error) {
+    using dibyt::core::ErrorCode;
+    using dibyt::core::contract::IdKind;
+
+    dibyt::storage::Database db;
+    if (auto err = db.open(db_path); err != ErrorCode::kOk) {
+        out_error = "cannot open state database " + db_path;
+        return err;
+    }
+
+    dibyt::storage::Transaction tx(db);
+    if (existing_collection.empty()) {
+        dibyt::storage::CollectionRecord col;
+        col.id = dibyt::core::CollectionId(dibyt::core::contract::generate_id(IdKind::kCollection));
+        col.name = manifest.collection_name;
+        col.root_path = root_path;
+        col.total_size_bytes = manifest.total_size_bytes;
+        col.file_count = manifest.files.size();
+        col.created_at = manifest.created_epoch_sec;
+        if (auto err = db.insert_collection(col); err != ErrorCode::kOk) {
+            out_error = "cannot record collection";
+            return err;
+        }
+        out.collection_id = col.id.value();
+        out.version = 1;
+    } else {
+        if (!dibyt::core::contract::is_valid_id(IdKind::kCollection, existing_collection)) {
+            out_error = "--collection is not a valid collection id";
+            return ErrorCode::kInvalidArgument;
+        }
+        dibyt::storage::CollectionRecord col;
+        if (auto err = db.get_collection(dibyt::core::CollectionId(existing_collection), col);
+            err != ErrorCode::kOk) {
+            out_error = "collection " + existing_collection + " not found";
+            return err;
+        }
+        if (std::filesystem::path(col.root_path) != std::filesystem::path(root_path)) {
+            out_error = "collection " + existing_collection + " is published from " + col.root_path;
+            return ErrorCode::kConflict;
+        }
+        dibyt::storage::ManifestRecord latest;
+        if (auto err = db.get_latest_manifest(col.id, latest); err == ErrorCode::kOk) {
+            out.version = latest.version + 1;
+        } else if (err == ErrorCode::kNotFound) {
+            out.version = 1;
+        } else {
+            out_error = "cannot read latest manifest";
+            return err;
+        }
+        out.collection_id = existing_collection;
+    }
+
+    dibyt::storage::ManifestRecord rec;
+    rec.id = dibyt::core::contract::generate_id(IdKind::kManifest);
+    rec.collection_id = dibyt::core::CollectionId(out.collection_id);
+    rec.version = out.version;
+    rec.total_size_bytes = manifest.total_size_bytes;
+    rec.file_count = manifest.files.size();
+    rec.created_at = manifest.created_epoch_sec;
+
+    std::vector<dibyt::storage::ManifestFileRecord> files;
+    files.reserve(manifest.files.size());
+    for (const auto& f : manifest.files) {
+        files.push_back({f.id, f.relative_path, f.size_bytes, f.sha256_hex});
+    }
+    if (auto err = db.insert_manifest(rec, files); err != ErrorCode::kOk) {
+        out_error = "cannot record manifest";
+        return err;
+    }
+    if (auto err = tx.commit(); err != ErrorCode::kOk) {
+        out_error = "cannot commit manifest";
+        return err;
+    }
+    out.manifest_id = rec.id;
+    return ErrorCode::kOk;
+}
+
+} // namespace
 
 // Thin CLI main dispatcher: parses arguments and delegates execution to library subsystems
 int main(int argc, char* argv[]) {
@@ -48,16 +144,42 @@ int main(int argc, char* argv[]) {
             return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
         }
 
+        PublishResult published;
+        if (!opts.db_path.empty()) {
+            std::error_code ec;
+            const auto root = std::filesystem::weakly_canonical(opts.path, ec);
+            std::string persist_error;
+            auto persist_err = persist_manifest(opts.db_path, opts.collection_id,
+                                                ec ? opts.path : root.string(), manifest,
+                                                published, persist_error);
+            if (persist_err != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Publish failed: " << persist_error << " ("
+                          << dibyt::core::error_code_to_string(persist_err) << ")\n";
+                return static_cast<int>(persist_err == dibyt::core::ErrorCode::kStorageError
+                                            ? dibyt::cli::ExitCode::kStorageError
+                                            : dibyt::cli::ExitCode::kUsageError);
+            }
+        }
+
         if (opts.json) {
             std::cout << "{\n"
-                      << "  \"collection\": \"" << manifest.collection_name << "\",\n"
-                      << "  \"files_count\": " << manifest.files.size() << ",\n"
+                      << "  \"collection\": \"" << manifest.collection_name << "\",\n";
+            if (!published.manifest_id.empty()) {
+                std::cout << "  \"collection_id\": \"" << published.collection_id << "\",\n"
+                          << "  \"manifest_id\": \"" << published.manifest_id << "\",\n"
+                          << "  \"version\": " << published.version << ",\n";
+            }
+            std::cout << "  \"files_count\": " << manifest.files.size() << ",\n"
                       << "  \"total_bytes\": " << manifest.total_size_bytes << "\n"
                       << "}\n";
         } else {
             std::cout << "Published collection '" << manifest.collection_name << "': "
-                      << manifest.files.size() << " files (" 
+                      << manifest.files.size() << " files ("
                       << manifest.total_size_bytes << " bytes)\n";
+            if (!published.manifest_id.empty()) {
+                std::cout << "Collection " << published.collection_id << " manifest "
+                          << published.manifest_id << " (version " << published.version << ")\n";
+            }
         }
         return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
     }

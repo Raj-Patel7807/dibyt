@@ -25,6 +25,8 @@ struct CommandOptions {
     uint16_t port{9080};
     uint32_t workers{4};
     std::string dest_dir;
+    std::string db_path;        // publish: SQLite state database to record the manifest in
+    std::string collection_id;  // publish: existing collection to add a new manifest version to
     bool json{false};
     bool quiet{false};
     bool verbose{false};

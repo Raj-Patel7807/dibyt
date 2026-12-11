@@ -1,10 +1,27 @@
 #include "cli_parser.hpp"
 #include <iostream>
 #include <algorithm>
+#include <charconv>
 #include <iomanip>
 #include "dibyt/core/version.hpp"
 
 namespace dibyt::cli {
+
+namespace {
+
+// Whole-string decimal parse within [min, max]; never throws.
+bool parse_number(const std::string& text, uint32_t min, uint32_t max, uint32_t& out) {
+    uint32_t value = 0;
+    const char* last = text.data() + text.size();
+    auto [ptr, ec] = std::from_chars(text.data(), last, value);
+    if (text.empty() || ec != std::errc{} || ptr != last || value < min || value > max) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+} // namespace
 
 ExitCode parse_arguments(
     int argc, 
@@ -56,10 +73,22 @@ ExitCode parse_arguments(
             out_opts.dest_dir = args[++i];
         } else if (arg == "--host" && i + 1 < args.size()) {
             out_opts.host = args[++i];
+        } else if (arg == "--db" && i + 1 < args.size()) {
+            out_opts.db_path = args[++i];
+        } else if (arg == "--collection" && i + 1 < args.size()) {
+            out_opts.collection_id = args[++i];
         } else if (arg == "--port" && i + 1 < args.size()) {
-            out_opts.port = static_cast<uint16_t>(std::stoi(args[++i]));
+            uint32_t port = 0;
+            if (!parse_number(args[++i], 1, 65535, port)) {
+                out_error_msg = "--port must be a number between 1 and 65535";
+                return ExitCode::kUsageError;
+            }
+            out_opts.port = static_cast<uint16_t>(port);
         } else if (arg == "--workers" && i + 1 < args.size()) {
-            out_opts.workers = static_cast<uint32_t>(std::stoi(args[++i]));
+            if (!parse_number(args[++i], 1, 32, out_opts.workers)) {
+                out_error_msg = "--workers must be a number between 1 and 32";
+                return ExitCode::kUsageError;
+            }
         } else {
             out_error_msg = "Unknown option or missing argument: " + arg;
             return ExitCode::kUsageError;
@@ -74,6 +103,14 @@ ExitCode parse_arguments(
         }
         if (out_opts.name.empty()) {
             out_opts.name = "default_collection";
+        }
+        if (out_opts.name.size() > 128) {
+            out_error_msg = "--name must be at most 128 bytes";
+            return ExitCode::kUsageError;
+        }
+        if (!out_opts.collection_id.empty() && out_opts.db_path.empty()) {
+            out_error_msg = "--collection requires --db";
+            return ExitCode::kUsageError;
         }
     } else if (out_opts.command == "fetch") {
         if (out_opts.dest_dir.empty()) {
@@ -92,11 +129,14 @@ ExitCode parse_arguments(
 
 void print_help(std::string_view subcommand) {
     if (subcommand == "publish") {
-        std::cout << "Usage: dibyt publish --path <dir> [--name <name>] [--json]\n\n"
+        std::cout << "Usage: dibyt publish --path <dir> [--name <name>] [--db <file>] [--collection <col_id>] [--json]\n\n"
                   << "Scan a local directory and generate an authoritative, immutable manifest.\n\n"
                   << "Options:\n"
                   << "  --path <path>    Local filesystem path to publish (required)\n"
                   << "  --name <name>    Logical collection name (default: default_collection)\n"
+                  << "  --db <file>      Record the collection and manifest in this state database\n"
+                  << "                   (the file dibyt-server serves from)\n"
+                  << "  --collection <id> Add a new manifest version to an existing collection\n"
                   << "  --json           Format output as machine-readable JSON\n";
         return;
     }
