@@ -90,8 +90,24 @@ int main() {
     auto err_stale = scheduler.complete_task(*lease_w1);
     assert(err_stale == dibyt::core::ErrorCode::kTaskLeaseExpired);
 
+    // The zombie cannot renew its lost lease either; the current holder can, and the
+    // new expiry is written through to storage.
+    assert(scheduler.renew_lease(*lease_w1) == dibyt::core::ErrorCode::kTaskLeaseExpired);
+    const uint64_t old_expiry = lease_w3->expires_epoch_sec;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    assert(scheduler.renew_lease(*lease_w3) == dibyt::core::ErrorCode::kOk);
+    assert(lease_w3->expires_epoch_sec > old_expiry);
+    {
+        dibyt::storage::TaskRecord stored;
+        assert(db.get_task(dibyt::core::TaskId("task_huge"), stored) == dibyt::core::ErrorCode::kOk);
+        assert(stored.lease_expires_at == lease_w3->expires_epoch_sec);
+        assert(stored.fence_generation == lease_w3->fence_generation);
+    }
+
     // Valid Worker 3 completes task with CURRENT fence token: SUCCEEDS
     assert(scheduler.complete_task(*lease_w3) == dibyt::core::ErrorCode::kOk);
+    // A completed task's lease cannot be renewed.
+    assert(scheduler.renew_lease(*lease_w3) == dibyt::core::ErrorCode::kTaskLeaseExpired);
     assert(scheduler.completed_count() == 1);
 
     db.close();

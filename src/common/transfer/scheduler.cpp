@@ -182,6 +182,29 @@ core::ErrorCode TaskScheduler::acquire_lease(
     return core::ErrorCode::kOk; // No pending tasks available (idle)
 }
 
+core::ErrorCode TaskScheduler::renew_lease(LeaseToken& token) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    for (auto& task : task_queue_) {
+        if (task.id != token.task_id) {
+            continue;
+        }
+        if (task.state != LifecycleState::kLeased || !lease_matches(task, token)) {
+            return core::ErrorCode::kTaskLeaseExpired;
+        }
+        const uint64_t expires = current_epoch_sec() + config_.default_lease_ttl_sec;
+        if (auto err = db_.record_task_lease(task.id, token.worker_id, expires, token.fence_generation);
+            err != core::ErrorCode::kOk) {
+            return err;
+        }
+        task.current_lease.expires_epoch_sec = expires;
+        token.expires_epoch_sec = expires;
+        return core::ErrorCode::kOk;
+    }
+
+    return core::ErrorCode::kInvalidArgument;
+}
+
 core::ErrorCode TaskScheduler::complete_task(const LeaseToken& token) {
     std::lock_guard<std::mutex> lock(mutex_);
 

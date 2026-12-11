@@ -78,6 +78,10 @@ public:
         ScheduledTask& out_task
     );
 
+    // Extends a lease the worker still holds. kTaskLeaseExpired if it was lost (the
+    // task was reclaimed or leased to another worker); the worker must then stop.
+    [[nodiscard]] core::ErrorCode renew_lease(LeaseToken& token);
+
     // Complete task: strictly requires matching fence generation and verified finalization
     [[nodiscard]] core::ErrorCode complete_task(const LeaseToken& token);
 
