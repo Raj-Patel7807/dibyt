@@ -3,6 +3,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -11,6 +13,7 @@
 #include <thread>
 
 #include "common/error.hpp"
+#include "common/manifest/manifest.hpp"
 #include "common/networking/tcp.hpp"
 #include "common/protocol/messages.hpp"
 #include "common/storage/database.hpp"
@@ -32,7 +35,8 @@ struct ServerConfig {
 };
 
 // Data-plane TCP server: accepts bounded concurrent sessions, performs the DFP/1
-// handshake and serves collection manifests from local storage.
+// handshake, serves collection manifests from local storage, and serves the bytes of
+// files listed in a published manifest (CHUNK_REQ -> DATA_CHUNK).
 class DataPlaneServer {
 public:
     DataPlaneServer(storage::Database& db, ServerConfig config);
@@ -55,6 +59,24 @@ private:
         bool done{false};
     };
 
+    // The one source file a session reads from. Opening it checks the manifest size;
+    // every read checks that size and modification time did not change. Bytes read in
+    // order from offset 0 are hashed as they go out: if the finished hash does not
+    // match the manifest, the last chunk is refused, so a changed file is never
+    // delivered complete. (The receiver also checks SHA-256 before accepting a file.)
+    struct SourceFile {
+        std::string manifest_id;
+        std::string relative_path;
+        std::string expected_sha256;
+        std::filesystem::path path;
+        uint64_t size{0};
+        std::filesystem::file_time_type modified{};
+        std::ifstream in;
+        manifest::Sha256 hash;
+        uint64_t hashed_up_to{0};
+        bool hashing{true}; // false after a read out of order (e.g. a resumed download)
+    };
+
     void accept_loop();
     void run_session(uint64_t id, networking::TcpConnection conn);
     // On success, out_request_id is the handshake's id; later ids must exceed it.
@@ -63,6 +85,8 @@ private:
     void serve(networking::TcpConnection& conn, const std::string& session_id,
                uint32_t last_request_id);
     [[nodiscard]] protocol::Frame manifest_response(const protocol::Frame& request);
+    [[nodiscard]] protocol::Frame chunk_response(const protocol::Frame& request, SourceFile& source);
+    [[nodiscard]] core::ErrorCode open_source(const protocol::ChunkRequest& request, SourceFile& out);
     void reap_finished_sessions();
 
     storage::Database& db_;
