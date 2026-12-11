@@ -552,6 +552,44 @@ ErrorCode Database::insert_collection(const CollectionRecord& col) {
     return run(s);
 }
 
+ErrorCode Database::list_metadata(std::string_view prefix,
+                                  std::vector<std::pair<std::string, std::string>>& out_entries) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    out_entries.clear();
+    Statement s(db_, "SELECT key, value FROM metadata WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key");
+    s.bind(1, prefix);
+    int rc = SQLITE_ROW;
+    while ((rc = s.step()) == SQLITE_ROW) {
+        out_entries.emplace_back(s.text(0), s.text(1));
+    }
+    return rc == SQLITE_DONE ? ErrorCode::kOk : map_rc(rc);
+}
+
+ErrorCode Database::list_collections(std::vector<CollectionRecord>& out_cols) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    out_cols.clear();
+    Statement s(db_, "SELECT id, name, root_path, total_size_bytes, file_count, created_at "
+                     "FROM collections ORDER BY id DESC");
+    int rc = SQLITE_ROW;
+    while ((rc = s.step()) == SQLITE_ROW) {
+        CollectionRecord col;
+        col.id = core::CollectionId(s.text(0));
+        col.name = s.text(1);
+        col.root_path = s.text(2);
+        col.total_size_bytes = s.u64(3);
+        col.file_count = s.u64(4);
+        col.created_at = s.u64(5);
+        out_cols.push_back(std::move(col));
+    }
+    return rc == SQLITE_DONE ? ErrorCode::kOk : map_rc(rc);
+}
+
 ErrorCode Database::get_collection(const core::CollectionId& id, CollectionRecord& out_col) {
     std::lock_guard lock(mutex_);
     if (db_ == nullptr) {
@@ -732,6 +770,44 @@ ErrorCode Database::insert_transfer(const TransferRecord& t) {
     s.bind(12, now);
     s.bind(13, t.source);
     return run(s);
+}
+
+ErrorCode Database::list_transfers(std::vector<TransferRecord>& out_transfers) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    out_transfers.clear();
+    Statement s(db_, "SELECT " + std::string(kTransferColumns) + " FROM transfers ORDER BY id DESC");
+    int rc = SQLITE_ROW;
+    while ((rc = s.step()) == SQLITE_ROW) {
+        TransferRecord rec;
+        if (!read_transfer(s, rec)) {
+            return ErrorCode::kStorageError;
+        }
+        out_transfers.push_back(std::move(rec));
+    }
+    return rc == SQLITE_DONE ? ErrorCode::kOk : map_rc(rc);
+}
+
+ErrorCode Database::transfer_progress(const core::SessionId& id, TransferProgress& out) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    Statement s(db_, "SELECT COALESCE(SUM(CASE WHEN status = ?2 THEN total_size ELSE 0 END), 0), "
+                     "COALESCE(SUM(CASE WHEN status = ?2 THEN total_size ELSE durable_offset END), 0), "
+                     "COALESCE(SUM(status = ?2), 0) FROM tasks WHERE session_id = ?1");
+    s.bind(1, id.value());
+    s.bind(2, static_cast<uint64_t>(TaskStatus::kCompleted));
+    const int rc = s.step();
+    if (rc != SQLITE_ROW) {
+        return map_rc(rc);
+    }
+    out.verified_bytes = s.u64(0);
+    out.durable_bytes = s.u64(1);
+    out.files_completed = s.u64(2);
+    return ErrorCode::kOk;
 }
 
 ErrorCode Database::get_transfer(const core::SessionId& id, TransferRecord& out_transfer) {

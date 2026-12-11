@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/contracts.hpp"
@@ -147,10 +148,15 @@ public:
     // Key/value agent metadata (e.g. device id)
     [[nodiscard]] core::ErrorCode set_metadata(std::string_view key, std::string_view value);
     [[nodiscard]] core::ErrorCode get_metadata(std::string_view key, std::string& out_value);
+    // Every metadata entry whose key starts with `prefix`, ordered by key.
+    [[nodiscard]] core::ErrorCode list_metadata(std::string_view prefix,
+                                                std::vector<std::pair<std::string, std::string>>& out_entries);
 
     // Collections and immutable manifests
     [[nodiscard]] core::ErrorCode insert_collection(const CollectionRecord& col);
     [[nodiscard]] core::ErrorCode get_collection(const core::CollectionId& id, CollectionRecord& out_col);
+    // All collections, newest first.
+    [[nodiscard]] core::ErrorCode list_collections(std::vector<CollectionRecord>& out_cols);
     [[nodiscard]] core::ErrorCode insert_manifest(const ManifestRecord& manifest,
                                                   std::span<const ManifestFileRecord> files);
     [[nodiscard]] core::ErrorCode get_manifest(std::string_view id, ManifestRecord& out_manifest);
@@ -166,6 +172,15 @@ public:
     // Transfers (state changes must be legal per contract v1)
     [[nodiscard]] core::ErrorCode insert_transfer(const TransferRecord& transfer);
     [[nodiscard]] core::ErrorCode get_transfer(const core::SessionId& id, TransferRecord& out_transfer);
+    // All transfers, newest first.
+    [[nodiscard]] core::ErrorCode list_transfers(std::vector<TransferRecord>& out_transfers);
+    struct TransferProgress {
+        uint64_t verified_bytes{0}; // files that passed the full SHA-256 check and were moved into place
+        uint64_t durable_bytes{0};  // verified files plus committed blocks of unfinished files
+        uint64_t files_completed{0};
+    };
+    // Progress computed from the task rows (never from in-memory counters).
+    [[nodiscard]] core::ErrorCode transfer_progress(const core::SessionId& id, TransferProgress& out);
     [[nodiscard]] core::ErrorCode update_transfer_state(const core::SessionId& id,
                                                         core::contract::TransferState to,
                                                         std::string_view error_code = {});
