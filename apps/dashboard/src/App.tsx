@@ -3,15 +3,16 @@ import React, { useState } from 'react';
 interface EngineStatusResponse {
   product: string;
   version: string;
-  total_bytes_transferred: number;
-  total_files_completed: number;
-  total_retries: number;
+  uptime_seconds: number;
+  collections: number;
+  transfers: { total: number; active: number };
 }
 
-// Planned management API address (management port 9081, see src/common/config.hpp).
-// apps/api has the router for this endpoint, but no HTTP listener serves it yet, so
-// requests fail until one exists.
-const STATUS_URL = 'http://127.0.0.1:9081/api/v1/status';
+// Local API served by `dibyt-server` on 127.0.0.1 (agent setting api_port, default 9081).
+// Override at build time with VITE_DIBYT_API_URL. The page's origin must be listed in
+// the agent's api_origins setting (default http://127.0.0.1:3000 and http://localhost:3000).
+const API_URL: string = import.meta.env.VITE_DIBYT_API_URL ?? 'http://127.0.0.1:9081';
+const STATUS_URL = `${API_URL}/api/v1/status`;
 
 export const App: React.FC = () => {
   const [status, setStatus] = useState<EngineStatusResponse | null>(null);
@@ -37,7 +38,7 @@ export const App: React.FC = () => {
       setStatus(data);
     } catch (err: unknown) {
       const reason = err instanceof Error ? err.message : 'request failed';
-      setError(`${reason}. The management API is not served yet (no HTTP listener on ${STATUS_URL}).`);
+      setError(`${reason}. Is dibyt-server running with its local API on ${API_URL}?`);
     } finally {
       setLoading(false);
     }
@@ -48,7 +49,7 @@ export const App: React.FC = () => {
       <header style={{ borderBottom: '1px solid #334155', paddingBottom: '1rem', marginBottom: '2rem' }}>
         <h1 style={{ margin: 0, fontSize: '1.75rem', color: '#38bdf8' }}>Dibyt Management Console</h1>
         <p style={{ margin: '0.25rem 0 0', color: '#94a3b8' }}>
-          Preview: status view for the planned management API. No HTTP listener serves it yet.
+          Preview: status of the local agent API (token from the agent home's token file).
         </p>
       </header>
 
@@ -96,16 +97,16 @@ export const App: React.FC = () => {
       {status && (
         <section style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
           <div style={{ background: '#1e293b', padding: '1rem', borderRadius: '8px' }}>
-            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Total Bytes Transferred</span>
-            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem' }}>{status.total_bytes_transferred}</div>
+            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Published Collections</span>
+            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem' }}>{status.collections}</div>
           </div>
           <div style={{ background: '#1e293b', padding: '1rem', borderRadius: '8px' }}>
-            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Verified Files Completed</span>
-            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem', color: '#4ade80' }}>{status.total_files_completed}</div>
+            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Transfers</span>
+            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem', color: '#4ade80' }}>{status.transfers.total}</div>
           </div>
           <div style={{ background: '#1e293b', padding: '1rem', borderRadius: '8px' }}>
-            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Total Retries</span>
-            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem', color: '#facc15' }}>{status.total_retries}</div>
+            <span style={{ color: '#94a3b8', fontSize: '0.85rem' }}>Active Transfers</span>
+            <div style={{ fontSize: '1.5rem', fontWeight: 600, marginTop: '0.25rem', color: '#facc15' }}>{status.transfers.active}</div>
           </div>
         </section>
       )}
