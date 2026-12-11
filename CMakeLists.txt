@@ -54,6 +54,9 @@ endif()
 add_library(dibyt_common STATIC
     src/common/config.cpp
     src/common/contracts.cpp
+    src/common/home.cpp
+    src/common/json.cpp
+    src/common/local_state.cpp
     src/common/logger.cpp
     src/common/manifest/manifest.cpp
     src/common/networking/tcp.cpp
@@ -82,7 +85,7 @@ target_link_libraries(dibyt_server PUBLIC dibyt_common)
 dibyt_apply_warnings(dibyt_server)
 
 # Management REST API (in-process router; no HTTP listener yet).
-add_library(dibyt_api STATIC apps/api/router.cpp)
+add_library(dibyt_api STATIC apps/api/router.cpp apps/api/http_server.cpp)
 target_include_directories(dibyt_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/api)
 target_link_libraries(dibyt_api PUBLIC dibyt_common)
 dibyt_apply_warnings(dibyt_api)
@@ -94,7 +97,7 @@ dibyt_apply_warnings(dibyt)
 
 # Server daemon: `dibyt-server`.
 add_executable(dibyt-server apps/server/main.cpp)
-target_link_libraries(dibyt-server PRIVATE dibyt_server)
+target_link_libraries(dibyt-server PRIVATE dibyt_server dibyt_api)
 dibyt_apply_warnings(dibyt-server)
 
 if(DIBYT_BUILD_TESTS)
@@ -122,6 +125,7 @@ if(DIBYT_BUILD_TESTS)
     dibyt_add_test(test_security tests/common/test_security.cpp dibyt_common)
     dibyt_add_test(test_staging tests/common/test_staging.cpp dibyt_common)
     dibyt_add_test(test_checkpoint tests/common/test_checkpoint.cpp dibyt_common)
+    dibyt_add_test(test_home tests/common/test_home.cpp dibyt_common)
     dibyt_add_test(test_scheduler tests/common/test_scheduler.cpp dibyt_common)
     dibyt_add_test(test_restart_recovery tests/common/test_restart_recovery.cpp dibyt_common)
     dibyt_add_test(test_engine tests/common/test_engine.cpp dibyt_common)
@@ -153,6 +157,7 @@ if(DIBYT_BUILD_TESTS)
                  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/crash_resume.sh
                          $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
         set_tests_properties(test_crash_resume PROPERTIES TIMEOUT 300)
+
     endif()
 
     dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)

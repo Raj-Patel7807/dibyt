@@ -145,6 +145,31 @@ core::ErrorCode TcpConnection::recv_exact(std::span<uint8_t> buffer) noexcept {
     return core::ErrorCode::kOk;
 }
 
+core::ErrorCode TcpConnection::recv_some(std::span<uint8_t> buffer, size_t& out_read) noexcept {
+    out_read = 0;
+    if (!socket_.is_valid() || buffer.empty()) {
+        return core::ErrorCode::kNetworkError;
+    }
+    socket_handle_t fd = socket_.get();
+    while (true) {
+#if defined(_WIN32)
+        int r = recv(fd, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0);
+        if (r == SOCKET_ERROR) {
+            if (WSAGetLastError() == WSAEINTR) continue;
+            return core::ErrorCode::kNetworkError;
+        }
+#else
+        ssize_t r = ::recv(fd, buffer.data(), buffer.size(), 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return core::ErrorCode::kNetworkError;
+        }
+#endif
+        out_read = static_cast<size_t>(r);
+        return core::ErrorCode::kOk;
+    }
+}
+
 core::ErrorCode TcpConnection::send_frame(const protocol::Frame& frame) {
     std::vector<uint8_t> wire;
     protocol::encode_frame(frame, wire);

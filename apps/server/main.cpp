@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -11,12 +12,15 @@
 
 #include "common/version.hpp"
 #include "common/config.hpp"
+#include "common/home.hpp"
+#include "http_server.hpp"
 #include "common/security/auth.hpp"
 #include "server/server.hpp"
 #include "common/storage/database.hpp"
 
-// Data-plane daemon: serves manifests recorded by `dibyt publish --db` to
-// authenticated peers. Configuration precedence: flags > environment > defaults.
+// Data-plane daemon: serves collections published with `dibyt publish` to
+// authenticated peers, and the local HTTP API on loopback.
+// Configuration precedence: flags > environment > agent home config > defaults.
 
 namespace {
 
@@ -36,6 +40,10 @@ struct Options {
     std::string db_path;
     std::string token_file;
     uint32_t max_connections{16};
+    std::string home;
+    uint16_t api_port{0};
+    bool api_port_set{false};
+    bool no_api{false};
     bool help{false};
     bool version{false};
 };
@@ -60,11 +68,15 @@ void print_usage() {
         << "Usage: dibyt-server [options]\n\n"
         << "Serves published collection manifests over the DFP/1 data plane.\n\n"
         << "Options (environment variable in brackets):\n"
-        << "  --bind <addr>          Listen address, default 127.0.0.1 [DIBYT_DATA_BIND_ADDRESS]\n"
-        << "  --port <n>             Listen port, default 9080 [DIBYT_DATA_PORT]\n"
-        << "  --db <file>            State database written by 'dibyt publish --db' [DIBYT_DB_PATH]\n"
+        << "  --home <dir>           Agent home from 'dibyt init' [DIBYT_HOME], default ~/.dibyt.\n"
+        << "                         Supplies the database, token and ports unless set below.\n"
+        << "  --bind <addr>          Data-plane address, default 127.0.0.1 [DIBYT_DATA_BIND_ADDRESS]\n"
+        << "  --port <n>             Data-plane port, default 9080 [DIBYT_DATA_PORT]\n"
+        << "  --db <file>            Use this database instead of the home one [DIBYT_DB_PATH]\n"
         << "  --token-file <file>    Access tokens, one per line [DIBYT_TOKEN_FILE]\n"
         << "                         A single token may instead be set in DIBYT_ACCESS_TOKEN.\n"
+        << "  --api-port <n>         Local HTTP API port on 127.0.0.1, default 9081 with a home\n"
+        << "  --no-api               Do not start the local HTTP API\n"
         << "  --max-connections <n>  Concurrent session limit, default 16\n"
         << "  -h, --help             Show this help\n"
         << "  -v, --version          Show version\n";
@@ -89,6 +101,18 @@ bool parse_args(int argc, char* argv[], Options& opts, std::string& error) {
             }
             opts.port = static_cast<uint16_t>(port);
             opts.port_set = true;
+        } else if (arg == "--home" && has_value) {
+            opts.home = args[++i];
+        } else if (arg == "--no-api") {
+            opts.no_api = true;
+        } else if (arg == "--api-port" && has_value) {
+            uint32_t port = 0;
+            if (!parse_u32(args[++i], 1, 65535, port)) {
+                error = "--api-port must be a number between 1 and 65535";
+                return false;
+            }
+            opts.api_port = static_cast<uint16_t>(port);
+            opts.api_port_set = true;
         } else if (arg == "--db" && has_value) {
             opts.db_path = args[++i];
         } else if (arg == "--token-file" && has_value) {
@@ -181,24 +205,45 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Without an explicit database the agent home is used (created by `dibyt init`).
+    std::string db_path = opts.db_path.empty() ? env_or_empty("DIBYT_DB_PATH") : opts.db_path;
+    const bool use_home = db_path.empty();
+    const auto home_root = dibyt::home::resolve(opts.home);
+    const auto home_paths = dibyt::home::paths_for(home_root);
+    dibyt::home::HomeConfig home_config;
+    if (use_home) {
+        std::error_code ec;
+        if (!std::filesystem::exists(home_paths.config, ec)) {
+            std::cerr << "Error: no agent home at " << home_root.string()
+                      << ". Run 'dibyt init' first, or pass --db.\n";
+            return 1;
+        }
+        if (dibyt::home::load_config(home_root, home_config, error) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+        db_path = home_paths.db.string();
+    }
+
     dibyt::server::ServerConfig config;
-    config.bind_address = opts.bind.empty() ? runtime.data_bind_address : opts.bind;
-    config.port = opts.port_set ? opts.port : runtime.data_port;
+    const bool env_bind = !env_or_empty("DIBYT_DATA_BIND_ADDRESS").empty();
+    const bool env_port = !env_or_empty("DIBYT_DATA_PORT").empty();
+    config.bind_address = !opts.bind.empty() ? opts.bind
+                          : (use_home && !env_bind) ? home_config.data_bind
+                                                    : runtime.data_bind_address;
+    config.port = opts.port_set ? opts.port : (use_home && !env_port) ? home_config.data_port : runtime.data_port;
     config.max_connections = opts.max_connections;
     if (config.port == 0) {
         std::cerr << "Error: data port cannot be 0\n";
         return 1;
     }
-
-    std::string db_path = opts.db_path;
-    if (db_path.empty()) {
-        db_path = env_or_empty("DIBYT_DB_PATH");
-    }
-    if (db_path.empty()) {
-        db_path = runtime.db_path.string();
-    }
+    const bool api_enabled = !opts.no_api && (use_home || opts.api_port_set);
+    const uint16_t api_port = opts.api_port_set ? opts.api_port : home_config.api_port;
 
     std::string token_file = opts.token_file.empty() ? env_or_empty("DIBYT_TOKEN_FILE") : opts.token_file;
+    if (token_file.empty() && use_home && env_or_empty("DIBYT_ACCESS_TOKEN").empty()) {
+        token_file = home_paths.token.string();
+    }
     std::vector<std::string> tokens;
     if (!load_tokens(token_file, tokens, error)) {
         std::cerr << "Error: " << error << "\n";
@@ -245,11 +290,38 @@ int main(int argc, char* argv[]) {
               << " (db " << db_path << ")\n"
               << std::flush;
 
+    // Local HTTP API: loopback only, same tokens as the data plane.
+    dibyt::api::ApiConfig api_config;
+    api_config.authenticate = config.authenticate;
+    api_config.data_bind = config.bind_address;
+    api_config.data_port = server.port();
+    for (size_t start = 0; start <= home_config.api_origins.size();) {
+        const auto comma = std::min(home_config.api_origins.find(',', start), home_config.api_origins.size());
+        auto origin = home_config.api_origins.substr(start, comma - start);
+        if (!origin.empty()) {
+            api_config.allowed_origins.push_back(std::move(origin));
+        }
+        start = comma + 1;
+    }
+    dibyt::api::RestApiRouter router(db, api_config);
+    dibyt::api::LocalApiServer api(router);
+    if (api_enabled) {
+        if (auto err = api.start("127.0.0.1", api_port); err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: cannot start the local API on 127.0.0.1:" << api_port << ": "
+                      << dibyt::core::error_code_to_string(err) << "\n";
+            server.stop();
+            db.close();
+            return 2;
+        }
+        std::cout << "local API on http://127.0.0.1:" << api.port() << "/api/v1\n" << std::flush;
+    }
+
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 
     std::cout << "Shutting down...\n" << std::flush;
+    api.stop();
     server.stop();
     db.close();
     dibyt::networking::shutdown_network_subsystem();

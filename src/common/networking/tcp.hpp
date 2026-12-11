@@ -94,6 +94,8 @@ public:
     // Stream helpers: handle partial operations, EINTR, and timeouts
     [[nodiscard]] core::ErrorCode send_all(std::span<const uint8_t> data) noexcept;
     [[nodiscard]] core::ErrorCode recv_exact(std::span<uint8_t> buffer) noexcept;
+    // Reads at least one byte (whatever is available). out_read == 0 means the peer closed.
+    [[nodiscard]] core::ErrorCode recv_some(std::span<uint8_t> buffer, size_t& out_read) noexcept;
 
     // High-level frame transfer over wire
     [[nodiscard]] core::ErrorCode send_frame(const protocol::Frame& frame);

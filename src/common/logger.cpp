@@ -1,4 +1,5 @@
 #include "common/logger.hpp"
+#include "common/json.hpp"
 #include <iostream>
 #include <chrono>
 #include <sstream>
@@ -29,24 +30,6 @@ const char* level_to_str(LogLevel lvl) noexcept {
         case LogLevel::kError: return "ERROR";
     }
     return "INFO";
-}
-
-std::string json_escape(std::string_view in) {
-    std::string out;
-    for (char c : in) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    out += '?';
-                } else {
-                    out.push_back(c);
-                }
-        }
-    }
-    return out;
 }
 
 } // namespace
@@ -88,10 +71,10 @@ void StructuredLogger::log_event(
     if (json_format_) {
         std::cout << "{\"timestamp\":\"" << ts << "\","
                   << "\"level\":\"" << level_to_str(level) << "\","
-                  << "\"event\":\"" << json_escape(event_name) << "\","
-                  << "\"message\":\"" << json_escape(safe_msg) << "\"";
-        if (!session_id.empty()) std::cout << ",\"session_id\":\"" << json_escape(session_id) << "\"";
-        if (!task_id.empty()) std::cout << ",\"task_id\":\"" << json_escape(task_id) << "\"";
+                  << "\"event\":\"" << json::escape(event_name) << "\","
+                  << "\"message\":\"" << json::escape(safe_msg) << "\"";
+        if (!session_id.empty()) std::cout << ",\"session_id\":\"" << json::escape(session_id) << "\"";
+        if (!task_id.empty()) std::cout << ",\"task_id\":\"" << json::escape(task_id) << "\"";
         std::cout << "}\n";
     } else {
         std::cout << "[" << ts << "] [" << level_to_str(level) << "] "
