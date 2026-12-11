@@ -107,11 +107,11 @@ Details: [Architecture](docs/architecture/ARCHITECTURE.md) (target design),
 - [Protocol](docs/protocol/PROTOCOL.md)
 - [Local state storage](docs/design/STORAGE.md)
 - [Threat Model](docs/security/THREAT_MODEL.md)
-- Academic predecessor: [legacy/academic/cn-project](legacy/academic/cn-project/README.md)
+- Academic predecessor: [legacy/cn-project](legacy/cn-project/README.md)
 
 ## License
 
 - Dibyt source code and documentation are released under the **Apache License, Version 2.0**. See
   [LICENSE](LICENSE) and [NOTICE](NOTICE).
-- Historical coursework in `legacy/academic/cn-project/` is preserved for academic attribution. See
+- Historical coursework in `legacy/cn-project/` is preserved for academic attribution. See
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

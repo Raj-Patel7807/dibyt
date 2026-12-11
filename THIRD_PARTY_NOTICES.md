@@ -9,7 +9,7 @@
 
 ## Historical academic material
 
-`legacy/academic/cn-project/` preserves the IT305 Socket Programming course project (Groups 056 & 069,
+`legacy/cn-project/` preserves the IT305 Socket Programming course project (Groups 056 & 069,
 PG28) that preceded Dibyt: four client/server stages, benchmark results, and the final report.
 
 - The material was co-authored by the project owner and group members. It is **not** relicensed under

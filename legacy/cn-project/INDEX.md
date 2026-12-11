@@ -10,7 +10,7 @@
 
 ## Purpose of this Directory
 
-This directory (`legacy/academic/cn-project/`) preserves the intact, unmodified codebase and experiment reports developed during the IT305 Computer Networks course.
+This directory (`legacy/cn-project/`) preserves the intact, unmodified codebase and experiment reports developed during the IT305 Computer Networks course.
 
 These files serve as the historical foundation and proof-of-concept for the **Dibyt** file distribution product. They are archived here for academic history, provenance tracking, and retrospective benchmarking.
 
@@ -59,7 +59,7 @@ The original coursework proved the viability of socket-level resumption and para
 To build any historical stage independently using its original Makefile:
 ```bash
 # Example for Part2_Case2:
-cd legacy/academic/cn-project/Part2_Case2
+cd legacy/cn-project/Part2_Case2
 make clean && make
 ./server <dataset_dir> <port> [failure_prob]
 ./client <server_ip> <port> <topic> <output_dir>
