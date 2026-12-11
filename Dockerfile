@@ -23,7 +23,7 @@ RUN cmake -B build -G Ninja \
     -DCMAKE_CXX_COMPILER=g++-12 \
     -DDIBYT_BUILD_TESTS=OFF \
     -DDIBYT_BUILD_BENCHMARKS=OFF \
-    && cmake --build build --target dibyt-server dibyt-cli
+    && cmake --build build --target dibyt-server dibyt
 
 # Stage 2: Runtime environment
 FROM ubuntu:22.04 AS runtime
