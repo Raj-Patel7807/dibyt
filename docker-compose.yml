@@ -2,8 +2,8 @@
 #   dibyt-server     works: DFP/1 data plane (token handshake, manifest serving).
 #                    Needs ./deploy/compose/tokens (one token per line, >= 16 chars),
 #                    which is git-ignored. Without it the server refuses to start.
-#   dibyt-dashboard  placeholder: serves the static dashboard page; its API calls
-#                    (port 9081) fail because no management API listener exists yet.
+#   dibyt-dashboard  preview page. The local API (port 9081) is loopback-only and is not
+#                    started here; run `dibyt-server` from an agent home to use it.
 services:
   dibyt-server:
     build:

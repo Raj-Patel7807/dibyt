@@ -52,12 +52,12 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Retry classification / backoff | `src/common/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `src/common/logger`, `src/common/config` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
 | Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; jail containment is checked per path component after resolving symlinks (`test_security`); no TLS |
-| REST router | `apps/api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet; `MetricsRegistry` counters it reports are never recorded |
+| Local HTTP API | `apps/api`, served by `dibyt-server` | Implemented | Loopback-only listener; bearer auth; Host and Origin checks; status, collections, transfers (paginated), pause/cancel; error envelope; `test_api` (router + real socket), `test_local_mode` |
 | Data-plane server | `src/server`, `apps/server` | Implemented | Bounded sessions, handshake with token auth, manifest serving from SQLite, `CHUNK_REQ` for manifest files only (jail, size/mtime checks, in-order hash refuses the last chunk of a changed file), timeouts, graceful SIGINT/SIGTERM; `test_server`, `test_remote_transfer` |
-| CLI `publish` | `apps/client` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
+| CLI `publish` | `apps/client` | Implemented | Scans and records the collection and an immutable manifest version in the agent home database (or `--db`); `--collection` adds a new version |
 | CLI `fetch` | `apps/client` | Implemented | `--collection --host --port` downloads from `dibyt-server` (token from `--token-file` or `DIBYT_ACCESS_TOKEN`); `--path` copies locally |
-| CLI `status` | `apps/client` | Stub | Always prints "idle" |
-| Web dashboard | `apps/dashboard` | Stub | Single page that requests `127.0.0.1:9081/api/v1/status`, which nothing serves (the page says so); contract mirror is tested |
+| CLI `init`/`config`/`collections`/`transfers`/`status`/`retry` | `apps/client`, `src/common/home`, `local_state` | Implemented | Agent home with config, owner-only token and database; status probes the data port and the API; `test_home`, `test_cli_parser`, `test_local_mode` |
+| Web dashboard | `apps/dashboard` | Partial | Preview page reading the local API status (`VITE_DIBYT_API_URL`); full dashboard in Phase 10 |
 | Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Partial | Compose verified locally: both images build; server starts, listens and is reachable on host `127.0.0.1:9080`, refuses to start without a token; dashboard serves its page on `127.0.0.1:3000` (placeholder). systemd unit not exercised |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | `src/common/transfer/engine`, `transfer_lock`, `apps/client` | Implemented | `dibyt pause/resume/cancel`, Ctrl+C pauses; one process per transfer (`TransferLock`); `test_pause_resume`, `test_crash_resume` (receiver and sender killed with SIGKILL, Ctrl+C, cancel, disk full) |
@@ -77,7 +77,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Complete |
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Done: `test_two_process_transfer` (separate `dibyt-server` and `dibyt` processes, SHA-256 compared with `sha256sum`) and `test_remote_transfer` |
 | 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Done: `test_crash_resume` kills the receiver with SIGKILL and checks resume downloads less than the whole collection; `test_pause_resume` checks a corrupted block is downloaded again and good blocks are not |
-| 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Pending |
+| 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Done: `test_local_mode` (init, config, publish, server + API, fetch, transfers) and `test_api` |
 | 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Pending |
 | 08 | Agent cloud sync and commands | 06, 07 | Commands move pending → acknowledged → completed; agent reports events (tests) | Pending |
 | 09 | Sharing and download access | 08 | Share link authorizes a recipient agent to download (E2E test) | Pending |

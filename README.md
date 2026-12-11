@@ -31,8 +31,8 @@ file contents.
 | Parallel transfer engine | Implemented: remote download from `dibyt-server` over TCP (one authenticated session per worker) and local folder copy; every file SHA-256 verified before an atomic move |
 | `dibyt-server` data plane: token handshake, manifest serving, file chunks for published files only, limits, timeouts, graceful shutdown | Implemented |
 | Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
-| Management API (`apps/api`) | In-process router only: `/health`, `/api/v1/status` (bearer auth). No HTTP listener; status counters are never recorded, so they read 0 |
-| Dashboard (`apps/dashboard`) | Placeholder page that calls `http://127.0.0.1:9081/api/v1/status`, which nothing serves yet; lint, tests and build pass |
+| Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
+| Dashboard (`apps/dashboard`) | Preview page that reads `/api/v1/status` from the local API (URL set by `VITE_DIBYT_API_URL`); full dashboard is Phase 10 |
 | Cloud accounts, devices, share links, remote commands | Not started |
 
 ## Repository layout
@@ -41,7 +41,7 @@ file contents.
 apps/
   client/      dibyt CLI (publish, fetch, status)
   server/      dibyt-server daemon (DFP/1 data plane)
-  api/         management REST router (in-process; no HTTP listener yet)
+  api/         local HTTP API: router and loopback listener (run inside dibyt-server)
   dashboard/   React web dashboard
 src/
   common/      shared C++ library: types, errors, contracts, logging, config
@@ -75,17 +75,23 @@ npm --prefix apps/dashboard run build
 
 ## CLI (current behavior)
 
+No cloud account is needed. Full guide: [docs/operations/LOCAL_MODE.md](docs/operations/LOCAL_MODE.md).
+
 ```bash
-# Scan a directory and print a collection summary
+# Create the agent home (~/.dibyt, or $DIBYT_HOME, or --home <dir>): config, token, database
+dibyt init
+dibyt config show
+dibyt config set data_bind 0.0.0.0          # serve other machines (open only the data port)
+
+# Publish a local folder (local CLI only); a new version of the same collection with --collection
 dibyt publish --path /path/to/data --name dataset_01 [--json]
+dibyt publish --path /path/to/data --collection col_<ULID>
+dibyt collections list
+dibyt collections show col_<ULID>
 
-# Also record it in a state database the server reads; prints collection and manifest IDs
-dibyt publish --path /path/to/data --name dataset_01 --db ~/.dibyt/state.db
-# Publish a new manifest version of the same collection after files change
-dibyt publish --path /path/to/data --db ~/.dibyt/state.db --collection col_<ULID>
-
-# Serve the published collections (token file: one token of 16+ characters per line)
-dibyt-server --db ~/.dibyt/state.db --token-file ~/.dibyt/tokens
+# Serve: data plane on data_port, local HTTP API on 127.0.0.1:api_port (Ctrl+C stops)
+dibyt-server
+dibyt status                                  # agent home, counts, server and API reachability
 
 # On another machine: download a collection, verifying every file's SHA-256
 DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ULID> --host <server> --port 9080 \
@@ -97,12 +103,13 @@ dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--over
 
 # Pause, resume or cancel a transfer (the ID is printed when fetch starts).
 # Ctrl+C during fetch or resume also pauses. Exit code 5 = paused, 6 = canceled.
-dibyt pause  --transfer trf_... --dest /path/to/downloads
-dibyt resume --transfer trf_... --dest /path/to/downloads [--token-file <file>] [--workers N]
-dibyt cancel --transfer trf_... --dest /path/to/downloads
-
-# Placeholder: always reports idle
-dibyt status [--json]
+# --dest is only needed for transfers started from another agent home.
+dibyt transfers list
+dibyt status --transfer trf_...
+dibyt pause  --transfer trf_...
+dibyt resume --transfer trf_... [--token-file <file>] [--workers N]
+dibyt retry  --transfer trf_...               # resume, for a failed transfer only
+dibyt cancel --transfer trf_...
 ```
 
 `fetch` never replaces an existing file unless `--overwrite` is given. DFP/1 is not encrypted: use it on
@@ -120,8 +127,9 @@ docker compose up -d --build
 
 - `dibyt-server` works: the DFP/1 data plane on `127.0.0.1:9080` with the state database in the
   `dibyt_data` volume. Without `deploy/compose/tokens` it refuses to start.
-- `dibyt-dashboard` is a placeholder: it serves the static page on `127.0.0.1:3000`, but the page's
-  API requests fail because no management API listener exists yet.
+- `dibyt-dashboard` serves the preview page on `127.0.0.1:3000`. The container runs the server
+  with `DIBYT_DB_PATH`, so its local API is off; the page works against a `dibyt-server` started
+  from an agent home on the same machine.
 
 ## Server (current behavior)
 

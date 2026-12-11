@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Local mode (Phase 06): `dibyt init`, `config show|set`, `collections list|show`, `transfers list|show`, `retry`, and a real `status` (home, counts, data port and API reachability). `publish` records into the agent home by default; `--dest` is optional for transfer commands started from the same home.
+- Local HTTP API inside `dibyt-server` on `127.0.0.1` (`api_port`, default 9081): status, collections, transfers (paginated), pause/cancel; bearer auth, loopback `Host` check, exact-origin CORS, v1 error envelope, size limits.
+- `docs/operations/LOCAL_MODE.md`: setup, ports, firewall, API, logs, backup and uninstall.
+- Tests: `test_home`, `test_api` (router + real socket), `test_local_mode` (end to end with the real binaries).
 - Pause, resume and cancel (Phase 05): `dibyt pause|resume|cancel --transfer <id> --dest <dir>`; Ctrl+C pauses a running fetch or resume. Exit codes 5 (paused) and 6 (canceled). Commands are idempotent and cancel wins over pause.
 - Crash recovery: each checkpoint stores the SHA-256 of its block (schema v2, `task_blocks`). Resume re-hashes staged blocks, keeps the verified prefix and downloads only missing or damaged data. Remote resume refuses a collection that was published again (`source_mutated`).
 - One process per transfer through an OS file lock; a second `resume` of a running transfer is refused.
@@ -36,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- `dibyt status` always printed "idle"; the dashboard pointed at an API nothing served. Both now use real data.
+- JSON output escapes names and paths (control characters become `\u00XX`).
 - A task was marked completed when its staged file reached full size, before the SHA-256 check and the move; a crash in between lost the file. Tasks now complete only after the file is in place.
 - `complete_task` accepted a lease that had already been released.
 - Staging: a symlink in the destination could redirect a write outside it, and the no-overwrite policy could still replace a file created during the transfer; `--overwrite` removed the old file before renaming (not atomic). An existing target now returns `conflict` instead of `storage_error`.
