@@ -205,6 +205,28 @@ core::ErrorCode TaskScheduler::renew_lease(LeaseToken& token) {
     return core::ErrorCode::kInvalidArgument;
 }
 
+core::ErrorCode TaskScheduler::release_lease(const LeaseToken& token) {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    for (auto& task : task_queue_) {
+        if (task.id != token.task_id) {
+            continue;
+        }
+        if (task.state != LifecycleState::kLeased || !lease_matches(task, token)) {
+            return core::ErrorCode::kTaskLeaseExpired;
+        }
+        ScheduledTask updated = task;
+        updated.state = LifecycleState::kPending;
+        if (auto err = persist_status(updated); err != core::ErrorCode::kOk) {
+            return err;
+        }
+        task.state = updated.state;
+        return core::ErrorCode::kOk;
+    }
+
+    return core::ErrorCode::kInvalidArgument;
+}
+
 core::ErrorCode TaskScheduler::complete_task(const LeaseToken& token) {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -212,8 +234,9 @@ core::ErrorCode TaskScheduler::complete_task(const LeaseToken& token) {
         if (task.id != token.task_id) {
             continue;
         }
-        // Strict fencing: a stale worker cannot complete a re-assigned task
-        if (!lease_matches(task, token)) {
+        // Strict fencing: a stale worker cannot complete a re-assigned, released or
+        // reclaimed task
+        if (task.state != LifecycleState::kLeased || !lease_matches(task, token)) {
             return core::ErrorCode::kTaskLeaseExpired;
         }
         ScheduledTask updated = task;

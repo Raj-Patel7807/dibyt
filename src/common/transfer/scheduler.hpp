@@ -82,6 +82,10 @@ public:
     // task was reclaimed or leased to another worker); the worker must then stop.
     [[nodiscard]] core::ErrorCode renew_lease(LeaseToken& token);
 
+    // Gives a held lease back (pause): the task is pending again and its retry count is
+    // unchanged. kTaskLeaseExpired if the lease was already lost.
+    [[nodiscard]] core::ErrorCode release_lease(const LeaseToken& token);
+
     // Complete task: strictly requires matching fence generation and verified finalization
     [[nodiscard]] core::ErrorCode complete_task(const LeaseToken& token);
 

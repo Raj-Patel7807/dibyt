@@ -108,6 +108,26 @@ int main() {
     assert(scheduler.complete_task(*lease_w3) == dibyt::core::ErrorCode::kOk);
     // A completed task's lease cannot be renewed.
     assert(scheduler.renew_lease(*lease_w3) == dibyt::core::ErrorCode::kTaskLeaseExpired);
+
+    // Pause gives a lease back: the task is pending again without a retry counted,
+    // and the old token can no longer complete it.
+    {
+        std::optional<dibyt::scheduler::LeaseToken> lease;
+        dibyt::scheduler::ScheduledTask task;
+        assert(scheduler.acquire_lease("worker_04", lease, task) == dibyt::core::ErrorCode::kOk && lease);
+        const size_t pending_before = scheduler.pending_count();
+        assert(scheduler.release_lease(*lease) == dibyt::core::ErrorCode::kOk);
+        assert(scheduler.pending_count() == pending_before + 1);
+        assert(scheduler.release_lease(*lease) == dibyt::core::ErrorCode::kTaskLeaseExpired); // duplicate
+        dibyt::storage::TaskRecord stored;
+        assert(db.get_task(task.id, stored) == dibyt::core::ErrorCode::kOk);
+        assert(stored.status == dibyt::storage::TaskStatus::kUnassigned && stored.retry_count == task.retry_count);
+        std::optional<dibyt::scheduler::LeaseToken> again;
+        dibyt::scheduler::ScheduledTask same;
+        assert(scheduler.acquire_lease("worker_05", again, same) == dibyt::core::ErrorCode::kOk && again);
+        assert(again->fence_generation > lease->fence_generation);
+        assert(scheduler.complete_task(*lease) == dibyt::core::ErrorCode::kTaskLeaseExpired);
+    }
     assert(scheduler.completed_count() == 1);
 
     db.close();
