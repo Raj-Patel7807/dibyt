@@ -10,7 +10,7 @@ never stored in SQLite. Only metadata, progress, and leases are.
 - On POSIX the file is created owner-only (`0600`), and SQLite gives its `-wal`/`-shm` files the
   same mode. Keep the parent directory private to the agent's user.
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Purpose |
 |---|---|
@@ -19,6 +19,10 @@ never stored in SQLite. Only metadata, progress, and leases are.
 | `manifests`, `manifest_files` | Immutable manifest snapshots: path, size, SHA-256 per file |
 | `transfers` | One row per transfer; `state` is checked against the contract v1 state names |
 | `tasks` | One row per file in a transfer: durable offset, status, lease owner/expiry, fence generation, retries |
+| `task_blocks` | (v2) One row per durable block of a task: start, end and SHA-256 of the bytes in that block |
+
+Version 2 also adds `transfers.source` (`host:port` or the local source folder, used by resume) and
+`transfers.requested_action` (`''`, `pause` or `cancel`, set by another process).
 
 Constraints carry the invariants. Foreign keys cascade, `durable_offset <= total_size`,
 `bytes_verified <= bytes_total`, SHA-256 is exactly 64 hex characters, and each path is unique per
@@ -36,24 +40,53 @@ manifest and per transfer. Tables are `STRICT`. All values go through bound para
 Checkpoint order (`CheckpointStream`): write bytes → flush stream → `fsync` the staging file
 (`FlushFileBuffers` on Windows) → commit the new offset in SQLite → only then may progress be
 acknowledged. Finalization syncs the file before the atomic rename and syncs the directory after it
-(POSIX). Offsets never move backwards. `update_checkpoint` rejects a lower offset with `conflict`.
+(POSIX). `commit_block` stores the block's SHA-256 and the new offset in one transaction; the block must
+start at the current offset. `update_checkpoint` rejects a lower offset with `conflict`. The only way
+back is `rewind_checkpoint`, used when resume finds a staged block whose hash no longer matches: it
+deletes that block and every later one.
+
+A task is marked `completed` only after the whole file's SHA-256 matched and the file was moved into
+place (`TaskScheduler::complete_task`), never because its offset reached the file size.
 
 ### Crash boundaries
 
-The receiver's durable offset is authoritative. Whatever the sender believes, a resume starts there.
+The receiver's verified blocks are authoritative. Whatever the sender believes, a resume starts at
+the end of the last block whose SHA-256 still matches the staged file.
 
 | Crash point | State on disk | Recovery |
 |---|---|---|
-| Before bytes are written | Staging file at committed offset `O` | Resume at `O` |
+| Before bytes are written | Staging file at committed offset `O` | Re-hash blocks up to `O`, resume at `O` |
 | During write / before `fsync` | Staging file may hold bytes past `O` | Truncate to `O`, resume |
 | After `fsync`, before SQLite commit | Bytes durable, offset still `O` | Truncate to `O`, resend (no corruption, some rework) |
 | After commit, before ack reaches sender | Offset `O'` committed | Recipient presents `O'`; sender seeks forward |
+| After the full-file check, before the move | Complete staged file, task not completed | Blocks verify; final SHA-256 checked again; moved |
+| After the move, before `complete_task` | Final file present, no staged file | Final file's SHA-256 matches the manifest: marked completed |
+| Staged file damaged or shortened | Block hash mismatch | Rewind to the last good block, download the rest |
 
 ### Integrity
 
 Files are written to `<dest>/.dibyt-staging/` under temporary names. A file is moved into place only
 after its full SHA-256 matches the manifest. The move is an atomic rename within the same filesystem.
 On a mismatch the staged file is deleted and the task fails.
+
+## Pause, resume, cancel
+
+| Command | What happens | What stays on disk |
+|---|---|---|
+| `pause` (or Ctrl+C) | Workers stop after their current chunk, sync and commit what they wrote, and give their leases back. State becomes `paused`. | Verified staged blocks and every finished file |
+| `resume` | Allowed from `paused`, `failed`, or a transfer whose process died. The source manifest is fetched again and must be the same version; every staged block is re-hashed; finished files are checked. Only missing or damaged data is downloaded. | Same as a normal run |
+| `cancel` | Workers stop; every `.part` file of the transfer is deleted. State becomes `canceled` and cannot be resumed. | Files that already finished (they are complete and verified) |
+
+Guarantees:
+
+- A file appears at its final path only after its full SHA-256 matched the manifest.
+- Progress counts only bytes covered by a block whose hash was committed after `fsync`.
+- Each transfer is run by one process at a time (an OS file lock in `.dibyt-staging`). The OS
+  releases the lock if the process dies, so a crash never blocks a later resume.
+- Repeating a command is safe: pausing a paused transfer or canceling a canceled one succeeds and
+  changes nothing. Cancel wins over pause. Completed transfers refuse all three commands.
+- Commands from another process are stored in `transfers.requested_action`; the running process
+  checks it every 100 ms. If no process is running, `pause` and `cancel` update the state directly.
 
 ## Concurrency
 

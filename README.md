@@ -30,7 +30,7 @@ file contents.
 | Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
 | Parallel transfer engine | Implemented: remote download from `dibyt-server` over TCP (one authenticated session per worker) and local folder copy; every file SHA-256 verified before an atomic move |
 | `dibyt-server` data plane: token handshake, manifest serving, file chunks for published files only, limits, timeouts, graceful shutdown | Implemented |
-| Resume of an interrupted download, pause/cancel | Not started (Phase 05) |
+| Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
 | Management API (`apps/api`) | In-process router only: `/health`, `/api/v1/status` (bearer auth). No HTTP listener; status counters are never recorded, so they read 0 |
 | Dashboard (`apps/dashboard`) | Placeholder page that calls `http://127.0.0.1:9081/api/v1/status`, which nothing serves yet; lint, tests and build pass |
 | Cloud accounts, devices, share links, remote commands | Not started |
@@ -95,13 +95,21 @@ DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ULID> --host <server> -
 # Copy a local directory with parallel workers and SHA-256 verification
 dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--overwrite] [--json]
 
+# Pause, resume or cancel a transfer (the ID is printed when fetch starts).
+# Ctrl+C during fetch or resume also pauses. Exit code 5 = paused, 6 = canceled.
+dibyt pause  --transfer trf_... --dest /path/to/downloads
+dibyt resume --transfer trf_... --dest /path/to/downloads [--token-file <file>] [--workers N]
+dibyt cancel --transfer trf_... --dest /path/to/downloads
+
 # Placeholder: always reports idle
 dibyt status [--json]
 ```
 
 `fetch` never replaces an existing file unless `--overwrite` is given. DFP/1 is not encrypted: use it on
-loopback, a private network, or a VPN. An interrupted download starts again from the beginning (resume
-is Phase 05). Share links and pause/resume are planned; see the [Endgame Plan](docs/ENDGAME-PLAN.md).
+loopback, a private network, or a VPN. A paused, failed or killed download continues with
+`dibyt resume`: staged bytes are kept only if their block hashes still match. `cancel` deletes partial
+files but keeps files that already finished. Share links are planned; see the
+[Endgame Plan](docs/ENDGAME-PLAN.md).
 
 ## Docker Compose
 

@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Pause, resume and cancel (Phase 05): `dibyt pause|resume|cancel --transfer <id> --dest <dir>`; Ctrl+C pauses a running fetch or resume. Exit codes 5 (paused) and 6 (canceled). Commands are idempotent and cancel wins over pause.
+- Crash recovery: each checkpoint stores the SHA-256 of its block (schema v2, `task_blocks`). Resume re-hashes staged blocks, keeps the verified prefix and downloads only missing or damaged data. Remote resume refuses a collection that was published again (`source_mutated`).
+- One process per transfer through an OS file lock; a second `resume` of a running transfer is refused.
+- Scheduler `release_lease` returns a paused task to the queue without counting a retry.
+- Tests: `test_pause_resume` (pause in-process and from another connection, corrupted block, cancel races, server restart, locked transfer, unwritable destination) and `test_crash_resume` (receiver and sender killed with SIGKILL, Ctrl+C, cancel, disk full).
 - Remote transfer (Phase 04): `dibyt fetch --collection <id> --host --port` downloads a published collection from `dibyt-server` over DFP/1 with parallel workers, one authenticated session each. New `CHUNK_REQ` message; `DATA_CHUNK` carries file bytes (≤ 1 MiB, one request in flight per session).
 - The server serves only files listed in a published manifest, opened through `FilesystemJail`, and refuses files that changed since publishing (size, modification time, and an in-order SHA-256 that withholds the last chunk on mismatch).
 - Receivers validate the manifest (canonical paths, no staging folder, no case duplicates or file/folder clashes, SHA-256 format, totals) and verify every file's SHA-256 before moving it into place.
@@ -31,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- A task was marked completed when its staged file reached full size, before the SHA-256 check and the move; a crash in between lost the file. Tasks now complete only after the file is in place.
+- `complete_task` accepted a lease that had already been released.
 - Staging: a symlink in the destination could redirect a write outside it, and the no-overwrite policy could still replace a file created during the transfer; `--overwrite` removed the old file before renaming (not atomic). An existing target now returns `conflict` instead of `storage_error`.
 - The transfer engine verified local copies against a hash computed from the source at copy time instead of the manifest hash.
 - `FilesystemJail` compared paths as strings, so a symlink inside the jail pointing to a sibling directory sharing the jail's name prefix (`/srv/jail` vs `/srv/jail_old`) was accepted. Containment is now checked per path component after resolving symlinks.

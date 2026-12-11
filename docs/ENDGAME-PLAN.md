@@ -45,10 +45,10 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Frame codec (24-byte header, CRC32, 16 MiB cap) and typed payloads (handshake, manifest, error) | `src/common/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
 | TCP socket wrapper, listener, frame send/recv | `src/common/networking` | Implemented | Per-call payload cap, no SIGPIPE on closed peers; used by `src/server` |
 | Staging + SHA-256 verify + atomic rename | `src/common/transfer/staging` | Implemented | Destination path checked through `FilesystemJail` at open and again before the move; `.dibyt-staging` reserved; no-overwrite uses a hard link so a file created meanwhile is never replaced (`conflict`); `test_staging` |
-| Checkpoint stream | `src/common/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
+| Checkpoint stream | `src/common/transfer/checkpoint` | Implemented | fsync before SQLite commit; each checkpoint stores the SHA-256 of its block; resume re-hashes staged blocks and keeps only the verified prefix (`test_checkpoint`, `test_restart_recovery`) |
 | Local metadata store | `src/common/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
 | Lease scheduler (LPT, fencing) | `src/common/transfer/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`); `renew_lease` keeps long files leased and is the fence check before a file is moved into place |
-| Transfer engine | `src/common/transfer/engine`, `remote` | Implemented (no resume) | Remote download over DFP/1 (one session per worker, one 1 MiB chunk in flight) and local copy share one worker loop; untrusted manifest checked (`validate_remote_manifest`); network errors retried with backoff; `test_remote_transfer`, `test_two_process_transfer`. An interrupted file restarts from 0 (Phase 05) |
+| Transfer engine | `src/common/transfer/engine`, `remote` | Implemented | Remote download over DFP/1 (one session per worker, one 1 MiB chunk in flight) and local copy share one worker loop; untrusted manifest checked (`validate_remote_manifest`); network errors retried with backoff; `test_remote_transfer`, `test_two_process_transfer`. Pause, resume, cancel and crash recovery (Phase 05) |
 | Retry classification / backoff | `src/common/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `src/common/logger`, `src/common/config` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
 | Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; jail containment is checked per path component after resolving symlinks (`test_security`); no TLS |
@@ -60,7 +60,7 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Web dashboard | `apps/dashboard` | Stub | Single page that requests `127.0.0.1:9081/api/v1/status`, which nothing serves (the page says so); contract mirror is tested |
 | Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Partial | Compose verified locally: both images build; server starts, listens and is reachable on host `127.0.0.1:9080`, refuses to start without a token; dashboard serves its page on `127.0.0.1:3000` (placeholder). systemd unit not exercised |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
-| Pause/resume/cancel, crash recovery | — | Not started | |
+| Pause/resume/cancel, crash recovery | `src/common/transfer/engine`, `transfer_lock`, `apps/client` | Implemented | `dibyt pause/resume/cancel`, Ctrl+C pauses; one process per transfer (`TransferLock`); `test_pause_resume`, `test_crash_resume` (receiver and sender killed with SIGKILL, Ctrl+C, cancel, disk full) |
 | Cloud accounts, devices, metadata API | — | Not started | |
 | Agent cloud sync and commands | — | Not started | |
 | Share links and recipient downloads | — | Not started | |
@@ -76,7 +76,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Complete |
 | 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Complete |
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Done: `test_two_process_transfer` (separate `dibyt-server` and `dibyt` processes, SHA-256 compared with `sha256sum`) and `test_remote_transfer` |
-| 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Pending |
+| 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Done: `test_crash_resume` kills the receiver with SIGKILL and checks resume downloads less than the whole collection; `test_pause_resume` checks a corrupted block is downloaded again and good blocks are not |
 | 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Pending |
 | 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Pending |
 | 08 | Agent cloud sync and commands | 06, 07 | Commands move pending → acknowledged → completed; agent reports events (tests) | Pending |
