@@ -61,7 +61,7 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Partial | Compose verified locally: both images build; server starts, listens and is reachable on host `127.0.0.1:9080`, refuses to start without a token; dashboard serves its page on `127.0.0.1:3000` (placeholder). systemd unit not exercised |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | `src/common/transfer/engine`, `transfer_lock`, `apps/client` | Implemented | `dibyt pause/resume/cancel`, Ctrl+C pauses; one process per transfer (`TransferLock`); `test_pause_resume`, `test_crash_resume` (receiver and sender killed with SIGKILL, Ctrl+C, cancel, disk full) |
-| Cloud accounts, devices, metadata API | — | Not started | |
+| Cloud accounts, devices, metadata API | `apps/cloud` | Implemented | Node.js/TypeScript + PostgreSQL: accounts and sessions (refresh rotation, reuse detection), devices and credentials, heartbeat/online state, collection metadata (totals only), shares, transfer reports, events, audit log, idempotency, rate limits, retention; 16 tests against real PostgreSQL ([guide](operations/CLOUD.md)) |
 | Agent cloud sync and commands | — | Not started | |
 | Share links and recipient downloads | — | Not started | |
 
@@ -78,7 +78,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Done: `test_two_process_transfer` (separate `dibyt-server` and `dibyt` processes, SHA-256 compared with `sha256sum`) and `test_remote_transfer` |
 | 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Done: `test_crash_resume` kills the receiver with SIGKILL and checks resume downloads less than the whole collection; `test_pause_resume` checks a corrupted block is downloaded again and good blocks are not |
 | 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Done: `test_local_mode` (init, config, publish, server + API, fetch, transfers) and `test_api` |
-| 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Pending |
+| 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Done: `apps/cloud` tests (auth, IDOR, devices, metadata, shares, transfers, events, limits, schema) run against PostgreSQL 16; CI job `cloud` |
 | 08 | Agent cloud sync and commands | 06, 07 | Commands move pending → acknowledged → completed; agent reports events (tests) | Pending |
 | 09 | Sharing and download access | 08 | Share link authorizes a recipient agent to download (E2E test) | Pending |
 | 10 | Web dashboard and controls | 09 | Dashboard shows real data and accurate command state (tests) | Pending |

@@ -68,6 +68,10 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | D-026 | The local HTTP API runs inside `dibyt-server`, binds `127.0.0.1` only, uses the same tokens as the data plane, and refuses non-loopback `Host` headers and unlisted `Origin` headers | Accepted (Phase 06) | One process to run. Host check blocks DNS-rebinding pages; exact-origin CORS (never `*`). Minimal HTTP/1.1: one request per connection, 16 KiB headers, 64 KiB bodies, served one at a time. The old "reject /data and /upload paths" rule was removed: no route accepts file bytes at all. |
 | D-027 | Transfers stay in their destination's `.dibyt-staging/meta.db`; the agent database stores only `transfer:<id> -> destination` | Accepted (Phase 06) | Keeps each transfer's state next to its files (moves with the folder, works after a crash) while `transfers list`, `status` and the API can find every transfer. |
 | D-028 | The local API offers pause/cancel but not resume/retry or publish | Accepted (Phase 06) | Resume runs a download in the calling process; publish must stay a local CLI action. Pause/cancel answer `200 applied` when no process runs the transfer, else `202 requested` (pending until the running process confirms by changing state). |
+| D-029 | Cloud control plane (`apps/cloud`) is Node.js 24 + TypeScript with the `pg` driver and the built-in `node:http` server; no web framework | Accepted (Phase 07) | Resolves U-003. Shares the language with the dashboard and the contract TypeScript, runs `.ts` files directly (no build step), and keeps dependencies to one runtime package. SQL migrations are plain files with recorded checksums. |
+| D-030 | Cloud secrets are opaque random tokens stored only as SHA-256 hashes; passwords use scrypt | Accepted (Phase 07) | Access token 15 min, refresh token 30 days with rotation; a reused refresh token revokes its session. Device credentials and share tokens are shown once. A leaked database does not reveal usable tokens. |
+| D-031 | The cloud stores collection manifests as totals only (version, file count, total bytes), never paths, hashes or contents | Accepted (Phase 07) | Applies the U-007 default. Unknown fields are rejected, so an agent cannot send a file list by mistake. The file list stays on the publisher's agent. |
+| D-032 | Every write accepts an `Idempotency-Key` (replayed for 24 h); auth routes are rate-limited per IP, other routes per account or device | Accepted (Phase 07) | Agents retry over unreliable networks without creating duplicates. Limits are in-process per instance; a shared limiter is needed only when running several instances. |
 | D-015 | Layout: ten `libs/*` CMake libraries merged into one `dibyt_common` (`src/common/<area>/`), plus `dibyt_server` and `dibyt_api`; apps renamed to `apps/{client,server,api,dashboard}`; headers beside sources | Accepted (layout refactor) | Fewer targets and include paths with no behavior change. All applications (CLI, server, API, dashboard) and all existing functionality are kept. |
 
 ## 3. Conflicts with earlier documents
@@ -86,7 +90,7 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 |---|---|---|
 | U-001 | ~~NAT traversal for v1~~ Resolved by D-009 (not supported in v1; revisit relay after v1). | — |
 | U-002 | Data-plane transport security: TLS library choice (OpenSSL vs mbedTLS) or token-only for loopback/LAN in early phases. | Phase 03/11 |
-| U-003 | Cloud control-plane language/framework (database decided: D-007). | Phase 07 |
+| U-003 | ~~Cloud control-plane language/framework~~ Resolved by D-029 (Node.js + TypeScript, PostgreSQL). | — |
 | U-004 | ~~Command delivery transport~~ Resolved by D-008 (polling). | — |
 | U-005 | Share-link authorization model: per-link tokens, expiry, recipient device binding. | Phase 09 |
 | U-006 | Dashboard hosting: same origin as cloud API or separate static host. | Phase 10 |

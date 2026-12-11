@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Cloud control plane (Phase 07, `apps/cloud`): Node.js/TypeScript service with PostgreSQL. Accounts with scrypt passwords, short access tokens and rotating refresh tokens (reuse revokes the session); devices with one-time credentials, rotation, revocation and online state; collection metadata (totals only, unknown fields refused); shares with hashed tokens; transfer reports with state checks; event batches with de-duplication; audit log; `Idempotency-Key`; per-IP and per-account rate limits; retention job.
+- Cloud tests against a real PostgreSQL 16 (`test/run-with-postgres.sh` locally, `cloud` job in CI) and `docs/operations/CLOUD.md`.
 - Local mode (Phase 06): `dibyt init`, `config show|set`, `collections list|show`, `transfers list|show`, `retry`, and a real `status` (home, counts, data port and API reachability). `publish` records into the agent home by default; `--dest` is optional for transfer commands started from the same home.
 - Local HTTP API inside `dibyt-server` on `127.0.0.1` (`api_port`, default 9081): status, collections, transfers (paginated), pause/cancel; bearer auth, loopback `Host` check, exact-origin CORS, v1 error envelope, size limits.
 - `docs/operations/LOCAL_MODE.md`: setup, ports, firewall, API, logs, backup and uninstall.

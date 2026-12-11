@@ -12,8 +12,8 @@ file contents.
 
 > **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
 > atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
-> The data-plane server performs authenticated handshakes and serves manifests. Networked file transfer,
-> the HTTP API, and the cloud control plane are **not implemented yet**.
+> Networked transfer with pause/resume, the local HTTP API and the cloud metadata API are implemented.
+> Agent-to-cloud sync, share-link downloads and the full dashboard are **not implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -33,7 +33,8 @@ file contents.
 | Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
 | Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
 | Dashboard (`apps/dashboard`) | Preview page that reads `/api/v1/status` from the local API (URL set by `VITE_DIBYT_API_URL`); full dashboard is Phase 10 |
-| Cloud accounts, devices, share links, remote commands | Not started |
+| Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
+| Remote commands, share-link downloads | Not started |
 
 ## Repository layout
 
