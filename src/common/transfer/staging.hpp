@@ -20,6 +20,23 @@ enum class OverwritePolicy {
     kOverwrite      // Atomically replace existing destination file
 };
 
+// Checks that `relative_path` is a safe target inside `destination_root`: canonical,
+// not in the staging folder, inside the destination after resolving symlinks, and
+// (with kDisallow) not already present. Errors: kSecurityViolation, kConflict.
+[[nodiscard]] core::ErrorCode check_destination(const std::filesystem::path& destination_root,
+                                                std::string_view relative_path, OverwritePolicy policy,
+                                                std::filesystem::path& out_final_path);
+
+// Verifies a complete, synced staging file (size and SHA-256 against the manifest)
+// and moves it to its destination: a hard link with kDisallow (never replaces a file,
+// kConflict), one atomic rename with kOverwrite. The staging file is left in place on
+// failure; the caller decides whether to keep or delete it.
+[[nodiscard]] core::ErrorCode publish_staged_file(const std::filesystem::path& staging_path,
+                                                  const std::filesystem::path& destination_root,
+                                                  std::string_view relative_path,
+                                                  std::string_view expected_sha256_hex,
+                                                  uint64_t expected_size, OverwritePolicy policy);
+
 // Destination staging and atomic commit manager
 class StagedFileWriter {
 public:
@@ -60,9 +77,6 @@ public:
     [[nodiscard]] const std::filesystem::path& final_path() const noexcept { return final_path_; }
 
 private:
-    [[nodiscard]] core::ErrorCode resolve_final_path();
-    [[nodiscard]] core::ErrorCode move_into_place();
-
     std::filesystem::path staging_path_;
     std::filesystem::path final_path_;
     std::filesystem::path destination_root_;
