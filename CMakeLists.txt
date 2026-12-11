@@ -80,6 +80,7 @@ dibyt_apply_warnings(dibyt_manifest)
 # Target 3: Protocol Wire Codec Subsystem
 add_library(dibyt_protocol STATIC
     libs/protocol/src/codec.cpp
+    libs/protocol/src/messages.cpp
 )
 add_library(dibyt::protocol ALIAS dibyt_protocol)
 
@@ -225,7 +226,28 @@ target_link_libraries(dibyt_security PUBLIC dibyt::core dibyt::manifest)
 target_compile_features(dibyt_security PUBLIC cxx_std_20)
 dibyt_apply_warnings(dibyt_security)
 
-# Target 10: Thin CLI Application Executable
+# Target 10: Data-Plane TCP Server Library
+add_library(dibyt_server STATIC
+    libs/server/src/server.cpp
+)
+add_library(dibyt::server ALIAS dibyt_server)
+
+target_include_directories(dibyt_server
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/server/include>
+        $<INSTALL_INTERFACE:include>
+)
+target_link_libraries(dibyt_server PUBLIC
+    dibyt::core
+    dibyt::protocol
+    dibyt::networking
+    dibyt::storage
+    dibyt::observability
+)
+target_compile_features(dibyt_server PUBLIC cxx_std_20)
+dibyt_apply_warnings(dibyt_server)
+
+# Target 11: Thin CLI Application Executable
 add_executable(dibyt-cli
     apps/dibyt-cli/src/main.cpp
     apps/dibyt-cli/src/cli_parser.cpp
@@ -245,25 +267,20 @@ target_link_libraries(dibyt-cli PRIVATE
 dibyt_apply_warnings(dibyt-cli)
 set_target_properties(dibyt-cli PROPERTIES OUTPUT_NAME "dibyt")
 
-# Target 11: Thin Server Application Executable Skeleton
+# Target 12: Data-Plane Server Daemon
 add_executable(dibyt-server
     apps/dibyt-server/src/main.cpp
 )
 target_link_libraries(dibyt-server PRIVATE
     dibyt::core
-    dibyt::manifest
-    dibyt::protocol
-    dibyt::networking
-    dibyt::transfer
     dibyt::storage
-    dibyt::scheduler
     dibyt::observability
     dibyt::security
-    dibyt::api
+    dibyt::server
 )
 dibyt_apply_warnings(dibyt-server)
 
-# Target 12: Embedded Management REST API Application
+# Target 13: Embedded Management REST API Application
 add_library(dibyt-api STATIC
     apps/dibyt-api/src/router.cpp
 )
@@ -397,6 +414,20 @@ if(DIBYT_BUILD_TESTS)
     target_link_libraries(test_observability PRIVATE dibyt::core dibyt::observability)
     dibyt_configure_test(test_observability)
     add_test(NAME ObservabilityUnitTest COMMAND test_observability)
+
+    add_executable(test_server
+        tests/integration/test_server.cpp
+    )
+    target_link_libraries(test_server PRIVATE
+        dibyt::core
+        dibyt::protocol
+        dibyt::networking
+        dibyt::storage
+        dibyt::server
+    )
+    dibyt_configure_test(test_server)
+    add_test(NAME DataPlaneServerIntegrationTest COMMAND test_server)
+    set_tests_properties(DataPlaneServerIntegrationTest PROPERTIES TIMEOUT 120)
 
     add_executable(test_security
         tests/unit/security/test_security.cpp

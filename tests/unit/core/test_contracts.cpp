@@ -98,7 +98,7 @@ void test_matches_shared_contract(const dibyt::test::JsonValue& c) {
     // Every core error maps to a documented wire code
     const auto wire = c.at("error_codes").strings();
     for (int i = static_cast<int>(ErrorCode::kInvalidArgument);
-         i <= static_cast<int>(ErrorCode::kInternalError); ++i) {
+         i <= static_cast<int>(ErrorCode::kRateLimited); ++i) {
         assert(contains(wire, error_code_to_wire(static_cast<ErrorCode>(i))));
     }
     assert(error_code_to_wire(ErrorCode::kOk).empty());

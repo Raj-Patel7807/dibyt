@@ -231,6 +231,8 @@ std::string_view error_code_to_wire(ErrorCode code) noexcept {
         case ErrorCode::kNotFound: return "not_found";
         case ErrorCode::kConflict: return "conflict";
         case ErrorCode::kInternalError: return "internal_error";
+        case ErrorCode::kUnauthorized: return "unauthorized";
+        case ErrorCode::kRateLimited: return "rate_limited";
     }
     return "internal_error";
 }

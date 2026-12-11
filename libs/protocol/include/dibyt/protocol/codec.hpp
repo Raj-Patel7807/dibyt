@@ -57,7 +57,4 @@ void encode_header(const FrameHeader& header, uint8_t out_bytes[kHeaderSizeBytes
 // Encode complete frame (header + payload)
 void encode_frame(const Frame& frame, std::vector<uint8_t>& out_wire_bytes);
 
-// Helper to construct error abort frame
-[[nodiscard]] Frame make_error_frame(uint32_t request_id, uint16_t error_code, std::string_view reason);
-
 } // namespace dibyt::protocol

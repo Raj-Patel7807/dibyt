@@ -18,6 +18,7 @@ enum class ErrorClassification {
 [[nodiscard]] constexpr ErrorClassification classify_error(core::ErrorCode code) noexcept {
     switch (code) {
         case core::ErrorCode::kNetworkError:
+        case core::ErrorCode::kRateLimited:
         case core::ErrorCode::kTaskLeaseExpired:
             return ErrorClassification::kTransientRetryable;
 
@@ -31,6 +32,7 @@ enum class ErrorClassification {
         case core::ErrorCode::kStorageError:
         case core::ErrorCode::kNotFound:
         case core::ErrorCode::kConflict:
+        case core::ErrorCode::kUnauthorized:
         case core::ErrorCode::kInternalError:
         case core::ErrorCode::kOk:
             return ErrorClassification::kTerminalFatal;

@@ -4,19 +4,22 @@
 
 namespace dibyt::core {
 
+// Values travel in protocol frame headers (status_code); never renumber.
 enum class ErrorCode : int {
     kOk = 0,
-    kInvalidArgument,
-    kNetworkError,
-    kProtocolViolation,
-    kIntegrityMismatch,
-    kStorageError,
-    kSecurityViolation,
-    kSourceMutated,
-    kTaskLeaseExpired,
-    kNotFound,
-    kConflict,
-    kInternalError
+    kInvalidArgument = 1,
+    kNetworkError = 2,
+    kProtocolViolation = 3,
+    kIntegrityMismatch = 4,
+    kStorageError = 5,
+    kSecurityViolation = 6,
+    kSourceMutated = 7,
+    kTaskLeaseExpired = 8,
+    kNotFound = 9,
+    kConflict = 10,
+    kInternalError = 11,
+    kUnauthorized = 12,
+    kRateLimited = 13
 };
 
 [[nodiscard]] constexpr std::string_view error_code_to_string(ErrorCode code) noexcept {
@@ -33,6 +36,8 @@ enum class ErrorCode : int {
         case ErrorCode::kNotFound: return "Record Not Found";
         case ErrorCode::kConflict: return "Record Already Exists Or State Conflict";
         case ErrorCode::kInternalError: return "Internal System Invariant Error";
+        case ErrorCode::kUnauthorized: return "Authentication Failed";
+        case ErrorCode::kRateLimited: return "Server Busy Or Rate Limited";
     }
     return "Unknown Error";
 }

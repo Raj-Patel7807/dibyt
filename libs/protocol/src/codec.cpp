@@ -131,15 +131,4 @@ void encode_frame(const Frame& frame, std::vector<uint8_t>& out_wire_bytes) {
     }
 }
 
-Frame make_error_frame(uint32_t request_id, uint16_t error_code, std::string_view reason) {
-    Frame f;
-    f.header.msg_type = MessageType::kErrorAbort;
-    f.header.request_id = request_id;
-    f.header.status_code = error_code;
-    f.payload.assign(reason.begin(), reason.end());
-    f.header.payload_length = static_cast<uint32_t>(f.payload.size());
-    f.header.crc32 = compute_crc32(f.payload);
-    return f;
-}
-
 } // namespace dibyt::protocol

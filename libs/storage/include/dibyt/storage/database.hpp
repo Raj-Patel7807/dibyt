@@ -145,6 +145,8 @@ public:
     [[nodiscard]] core::ErrorCode insert_manifest(const ManifestRecord& manifest,
                                                   std::span<const ManifestFileRecord> files);
     [[nodiscard]] core::ErrorCode get_manifest(std::string_view id, ManifestRecord& out_manifest);
+    [[nodiscard]] core::ErrorCode get_latest_manifest(const core::CollectionId& collection_id,
+                                                      ManifestRecord& out_manifest);
     [[nodiscard]] core::ErrorCode list_manifest_files(std::string_view manifest_id,
                                                       std::vector<ManifestFileRecord>& out_files);
 

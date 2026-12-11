@@ -601,14 +601,9 @@ ErrorCode Database::insert_manifest(const ManifestRecord& manifest,
     return txn.commit();
 }
 
-ErrorCode Database::get_manifest(std::string_view id, ManifestRecord& out_manifest) {
-    std::lock_guard lock(mutex_);
-    if (db_ == nullptr) {
-        return ErrorCode::kStorageError;
-    }
-    Statement s(db_, "SELECT id, collection_id, version, total_size_bytes, file_count, created_at "
-                     "FROM manifests WHERE id = ?1");
-    s.bind(1, id);
+namespace {
+
+ErrorCode read_manifest_row(Statement& s, ManifestRecord& out_manifest) {
     const int rc = s.step();
     if (rc == SQLITE_DONE) {
         return ErrorCode::kNotFound;
@@ -623,6 +618,33 @@ ErrorCode Database::get_manifest(std::string_view id, ManifestRecord& out_manife
     out_manifest.file_count = s.u64(4);
     out_manifest.created_at = s.u64(5);
     return ErrorCode::kOk;
+}
+
+constexpr std::string_view kManifestSelect =
+    "SELECT id, collection_id, version, total_size_bytes, file_count, created_at FROM manifests ";
+
+} // namespace
+
+ErrorCode Database::get_manifest(std::string_view id, ManifestRecord& out_manifest) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    Statement s(db_, std::string(kManifestSelect) + "WHERE id = ?1");
+    s.bind(1, id);
+    return read_manifest_row(s, out_manifest);
+}
+
+ErrorCode Database::get_latest_manifest(const core::CollectionId& collection_id,
+                                        ManifestRecord& out_manifest) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    Statement s(db_, std::string(kManifestSelect) +
+                     "WHERE collection_id = ?1 ORDER BY version DESC LIMIT 1");
+    s.bind(1, collection_id.value());
+    return read_manifest_row(s, out_manifest);
 }
 
 ErrorCode Database::list_manifest_files(std::string_view manifest_id,
