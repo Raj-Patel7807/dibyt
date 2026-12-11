@@ -149,6 +149,10 @@ public:
                                                       ManifestRecord& out_manifest);
     [[nodiscard]] core::ErrorCode list_manifest_files(std::string_view manifest_id,
                                                       std::vector<ManifestFileRecord>& out_files);
+    // One file of a manifest, looked up by its exact relative path (kNotFound if absent).
+    [[nodiscard]] core::ErrorCode get_manifest_file(std::string_view manifest_id,
+                                                    std::string_view relative_path,
+                                                    ManifestFileRecord& out_file);
 
     // Transfers (state changes must be legal per contract v1)
     [[nodiscard]] core::ErrorCode insert_transfer(const TransferRecord& transfer);

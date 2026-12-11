@@ -664,6 +664,27 @@ ErrorCode Database::list_manifest_files(std::string_view manifest_id,
     return rc == SQLITE_DONE ? ErrorCode::kOk : map_rc(rc);
 }
 
+ErrorCode Database::get_manifest_file(std::string_view manifest_id, std::string_view relative_path,
+                                      ManifestFileRecord& out_file) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    Statement s(db_, "SELECT file_id, relative_path, size_bytes, sha256 FROM manifest_files "
+                     "WHERE manifest_id = ?1 AND relative_path = ?2");
+    s.bind(1, manifest_id);
+    s.bind(2, relative_path);
+    const int rc = s.step();
+    if (rc == SQLITE_DONE) {
+        return ErrorCode::kNotFound;
+    }
+    if (rc != SQLITE_ROW) {
+        return map_rc(rc);
+    }
+    out_file = {core::FileId(s.text(0)), s.text(1), s.u64(2), s.text(3)};
+    return ErrorCode::kOk;
+}
+
 // ---- Transfers --------------------------------------------------------------------
 
 ErrorCode Database::insert_transfer(const TransferRecord& t) {

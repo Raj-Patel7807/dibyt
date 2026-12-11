@@ -105,6 +105,11 @@ void test_fresh_database_and_records() {
     std::vector<ManifestFileRecord> got_files;
     assert(db.list_manifest_files("man_1", got_files) == ErrorCode::kOk);
     assert(got_files.size() == 2 && got_files[0].relative_path == "a.bin");
+    ManifestFileRecord one;
+    assert(db.get_manifest_file("man_1", "a.bin", one) == ErrorCode::kOk);
+    assert(one.relative_path == "a.bin" && one.sha256 == got_files[0].sha256);
+    assert(db.get_manifest_file("man_1", "A.BIN", one) == ErrorCode::kNotFound);
+    assert(db.get_manifest_file("man_x", "a.bin", one) == ErrorCode::kNotFound);
     ManifestRecord bad_hash = m;
     bad_hash.id = "man_2";
     bad_hash.version = 2;
