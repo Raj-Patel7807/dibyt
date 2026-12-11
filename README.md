@@ -12,7 +12,8 @@ file contents.
 
 > **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
 > atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
-> Networked transfer, the server daemon, the HTTP API, and the cloud control plane are **not implemented yet**.
+> The data-plane server performs authenticated handshakes and serves manifests. Networked file transfer,
+> the HTTP API, and the cloud control plane are **not implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -24,12 +25,12 @@ file contents.
 |---|---|
 | Collection scan with path sanitization and SHA-256 manifest | Implemented |
 | Contract v1: IDs, transfer and command state machines, error codes ([spec](docs/architecture/CONTRACTS.md)) | Implemented in C++ and TypeScript, tested against `contracts/v1/contract.json` |
-| Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) | Implemented |
+| Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) and typed handshake/manifest/error payloads | Implemented |
 | Staging with SHA-256 verification and atomic rename | Implemented |
 | Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
 | Parallel transfer engine | Local directory copy only (no network yet) |
-| TCP socket layer | Library only, loopback tested; not used by the apps |
-| `dibyt-server`, REST API, dashboard | Placeholders; no running HTTP or TCP service |
+| `dibyt-server` data plane: token handshake, manifest serving, limits, timeouts, graceful shutdown | Implemented (no file bytes served yet) |
+| REST API, dashboard | Placeholders; no running HTTP service |
 | Cloud accounts, devices, share links, remote commands | Not started |
 
 ## Build and test
@@ -56,8 +57,13 @@ npm --prefix apps/dibyt-dashboard run build
 ## CLI (current behavior)
 
 ```bash
-# Scan a directory and print a collection summary (nothing is persisted or served yet)
+# Scan a directory and print a collection summary
 dibyt publish --path /path/to/data --name dataset_01 [--json]
+
+# Also record it in a state database the server reads; prints collection and manifest IDs
+dibyt publish --path /path/to/data --name dataset_01 --db ~/.dibyt/state.db
+# Publish a new manifest version of the same collection after files change
+dibyt publish --path /path/to/data --db ~/.dibyt/state.db --collection col_<ULID>
 
 # Copy a local directory with parallel workers and SHA-256 verification
 dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--overwrite] [--json]
@@ -67,6 +73,19 @@ dibyt status [--json]
 ```
 
 Remote fetch, share links, and pause/resume are planned; see the [Endgame Plan](docs/ENDGAME-PLAN.md).
+
+## Server (current behavior)
+
+```bash
+# Tokens: one per line, at least 16 characters. Or set DIBYT_ACCESS_TOKEN for a single token.
+dibyt-server --db ~/.dibyt/state.db --token-file ~/.dibyt/tokens [--bind 127.0.0.1] [--port 9080] [--max-connections 16]
+```
+
+The server listens on loopback by default, refuses to start without a token, and stops cleanly on
+SIGINT/SIGTERM. Environment equivalents: `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_PORT`, `DIBYT_DB_PATH`,
+`DIBYT_TOKEN_FILE`. DFP/1 is unencrypted: binding to a non-loopback address prints a warning; use a
+private network or VPN. Clients handshake and request manifests as described in
+[PROTOCOL.md](docs/protocol/PROTOCOL.md); file download over the network arrives in the next phase.
 
 ## Architecture
 

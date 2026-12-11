@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Data-plane server (`libs/server`, `dibyt-server`): DFP/1 handshake with token auth and version check, manifest serving from SQLite, heartbeat, bounded concurrent sessions, handshake/idle timeouts, strictly increasing request IDs, graceful shutdown on SIGINT/SIGTERM. Loopback by default; refuses to start without an access token.
+- Typed DFP/1 payloads (handshake, manifest, error) with strict decoders; stable numeric error codes including `unauthorized` and `rate_limited`.
+- `dibyt publish --db <file> [--collection <id>]` records collections and versioned manifests for the server.
 - Real SQLite persistence for collections, manifests, transfers, tasks, leases, and agent metadata: forward migrations, constraints, savepoint-capable transactions, online backup, integrity check (`docs/design/STORAGE.md`).
 - Scheduler writes leases, fence generations, completions, and failures through to SQLite and can restore a session after restart.
 - Checkpoints and finalization fsync data before recording progress or renaming.
@@ -23,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- Sends no longer raise SIGPIPE when a peer disconnects; frame reads enforce a per-call payload cap before allocating.
+- Invalid numeric flags and environment values are reported instead of throwing.
+- Log redaction covers every occurrence of `token=`, `password=`, `secret=` and `Bearer`; JSON log fields are escaped.
+- Docker, compose and systemd files use the server's real options instead of a nonexistent `--config` flag and HTTP health endpoint.
 - Dashboard ESLint no longer lints the `dist/` build output.
 
 ### Changed

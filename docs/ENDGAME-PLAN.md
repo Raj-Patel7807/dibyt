@@ -42,23 +42,23 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Core types, errors, version | `libs/core` | Implemented | `test_core_smoke` |
 | Contract v1: IDs, transfer/command state machines, wire error codes, timestamps | `contracts/v1`, `libs/core/contracts`, dashboard `src/contracts.ts` | Implemented | `ContractV1Test`, `contracts.test.ts` (both checked against `contract.json`) |
 | Manifest scanner, path sanitization, SHA-256 | `libs/manifest` | Implemented | `test_manifest` |
-| Frame codec (24-byte header, CRC32, 16 MiB cap) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
-| TCP socket wrapper, listener, frame send/recv | `libs/networking` | Partial | Loopback frame exchange tested; not used by any app |
+| Frame codec (24-byte header, CRC32, 16 MiB cap) and typed payloads (handshake, manifest, error) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
+| TCP socket wrapper, listener, frame send/recv | `libs/networking` | Implemented | Per-call payload cap, no SIGPIPE on closed peers; used by `libs/server` |
 | Staging + SHA-256 verify + atomic rename | `libs/transfer/staging` | Implemented | `test_staging` |
 | Checkpoint stream | `libs/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
 | Local metadata store | `libs/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
 | Lease scheduler (LPT, fencing) | `libs/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`) |
 | Transfer engine | `libs/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
 | Retry classification / backoff | `libs/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
-| Logging, config, metrics | `libs/observability` | Partial | In-process only; no `/metrics` endpoint |
-| Token auth, filesystem jail | `libs/security` | Partial | In-memory token set; no TLS; no wire handshake auth |
+| Logging, config, metrics | `libs/observability` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
+| Token auth, filesystem jail | `libs/security` | Partial | In-memory token set checked in the DFP/1 handshake; no TLS |
 | REST router | `apps/dibyt-api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet |
-| Server daemon | `apps/dibyt-server` | **Stub** | Prints a banner and exits; ignores `--config` |
-| CLI `publish` | `apps/dibyt-cli` | Partial | Scans and prints a summary; does not persist or serve a manifest |
+| Data-plane server | `libs/server`, `apps/dibyt-server` | Implemented (manifest only) | Bounded sessions, handshake with token auth, manifest serving from SQLite, timeouts, graceful SIGINT/SIGTERM; `DataPlaneServerIntegrationTest`. No file bytes served yet (Phase 04) |
+| CLI `publish` | `apps/dibyt-cli` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
 | CLI `fetch` | `apps/dibyt-cli` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
 | CLI `status` | `apps/dibyt-cli` | Stub | Always prints "idle" |
 | Web dashboard | `apps/dibyt-dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves; contract mirror is tested |
-| Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Unverified | Image healthcheck targets an HTTP server that does not exist |
+| Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Unverified | Updated to the server's real flags and env; image not built in this phase |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | — | Not started | |
 | Cloud accounts, devices, metadata API | — | Not started | |
@@ -74,7 +74,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | 00 | Baseline, inventory, doc cleanup | — | This document; misleading claims removed; baseline recorded | Complete |
 | 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Complete |
 | 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Complete |
-| 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Pending |
+| 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Complete |
 | 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Pending |
 | 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Pending |
 | 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Pending |

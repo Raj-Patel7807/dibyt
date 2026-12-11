@@ -2,7 +2,7 @@
 
 **Document Status:** v1 threat model (target controls). Trust boundaries: [ARCHITECTURE.md §6](../architecture/ARCHITECTURE.md#6-trust-boundaries).
 
-> **Implementation status:** Implemented and unit tested today: frame size limits, path sanitization, `FilesystemJail`, constant-time token comparison. Everything else in this table is a target control for later phases. TLS is not implemented.
+> **Implementation status:** Implemented and tested today: frame size limits (16 MiB global, 4 KiB handshake, 64 KiB request, checked before allocation), path sanitization, `FilesystemJail`, token auth in the DFP/1 handshake with constant-time comparison (server refuses to start without a token; tokens are never logged), loopback default bind with a warning otherwise, a global session limit (`rate_limited`), handshake and idle timeouts, and manifest-only serving by collection ID. Per-IP rate limiting, per-collection authorization, and TLS are not implemented; any valid token can read any published manifest.
 
 ---
 
