@@ -1,3 +1,9 @@
+# Status:
+#   dibyt-server     works: DFP/1 data plane (token handshake, manifest serving).
+#                    Needs ./deploy/compose/tokens (one token per line, >= 16 chars),
+#                    which is git-ignored. Without it the server refuses to start.
+#   dibyt-dashboard  placeholder: serves the static dashboard page; its API calls
+#                    (port 9081) fail because no management API listener exists yet.
 services:
   dibyt-server:
     build:
@@ -12,8 +18,14 @@ services:
     volumes:
       # Persistent storage: SQLite state database written by `dibyt publish --db`
       - dibyt_data:/var/lib/dibyt
+      # Access tokens (not in git)
+      - ./deploy/compose/tokens:/etc/dibyt/tokens:ro
     env_file:
       - ./deploy/compose/config/dibyt.env
+    environment:
+      # Inside the container the server must listen on all interfaces for the port
+      # mapping above to reach it; the mapping itself stays on host loopback.
+      DIBYT_DATA_BIND_ADDRESS: 0.0.0.0
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -27,7 +39,7 @@ services:
     container_name: dibyt-dashboard
     restart: unless-stopped
     ports:
-      # Web console exposed locally or behind reverse proxy
+      # Static dashboard page (placeholder, see status above)
       - "127.0.0.1:3000:8080"
     security_opt:
       - no-new-privileges:true

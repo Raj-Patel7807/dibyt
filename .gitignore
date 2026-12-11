@@ -50,3 +50,6 @@ compile_commands.json
 .idea/
 *.sublime-project
 *.sublime-workspace
+
+# Compose access tokens (secret)
+deploy/compose/tokens

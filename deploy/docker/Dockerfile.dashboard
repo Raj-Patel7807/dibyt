@@ -1,4 +1,6 @@
-# Multi-stage Dockerfile for Dibyt Web Management Console
+# Multi-stage Dockerfile for the Dibyt web dashboard (placeholder).
+# Serves the static page only. The page calls the management API on port 9081,
+# which no Dibyt process serves yet, so its status requests fail.
 # Stage 1: Build dashboard assets
 FROM node:20-alpine AS builder
 
