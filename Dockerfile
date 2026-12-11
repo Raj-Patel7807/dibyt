@@ -32,7 +32,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Create dedicated non-root system user and group (UID 10001)
@@ -50,13 +49,16 @@ COPY --from=builder /build/build/dibyt /usr/local/bin/dibyt
 USER dibyt:dibyt
 WORKDIR /var/lib/dibyt
 
-# Expose Control Plane (HTTP API / Health / Metrics) and Data Plane (Raw TCP Transfer)
-EXPOSE 8080 9080
+# Data plane (DFP/1 over TCP). There is no HTTP endpoint yet.
+EXPOSE 9080
 
 VOLUME ["/var/lib/dibyt"]
 
-HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
+# Inside a container the server must listen on all interfaces; publish the port
+# only where it is needed. An access token is required (DIBYT_ACCESS_TOKEN or
+# DIBYT_TOKEN_FILE), otherwise the server refuses to start.
+ENV DIBYT_DATA_BIND_ADDRESS=0.0.0.0 \
+    DIBYT_DATA_PORT=9080 \
+    DIBYT_DB_PATH=/var/lib/dibyt/data/state.db
 
 ENTRYPOINT ["/usr/local/bin/dibyt-server"]
-CMD ["--config", "/etc/dibyt/dibyt.env"]

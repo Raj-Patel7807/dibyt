@@ -28,8 +28,7 @@ LogsDirectory=dibyt
 
 # Process lifecycle
 EnvironmentFile=-/etc/dibyt/dibyt.env
-ExecStart=/usr/local/bin/dibyt-server --config /etc/dibyt/dibyt.env
-ExecReload=/bin/kill -HUP $MAINPID
+ExecStart=/usr/local/bin/dibyt-server
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
