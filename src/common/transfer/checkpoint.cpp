@@ -1,5 +1,9 @@
 #include "common/transfer/checkpoint.hpp"
 #include "common/storage/file_sync.hpp"
+#include "common/transfer/staging.hpp"
+
+#include <algorithm>
+#include <vector>
 
 namespace dibyt::transfer {
 
@@ -17,57 +21,96 @@ core::ErrorCode CheckpointStream::open_or_resume(
     uint64_t total_expected_size,
     uint64_t checkpoint_interval_bytes
 ) {
+    if (stream_.is_open()) {
+        stream_.close();
+    }
     task_id_ = task_id;
     total_expected_size_ = total_expected_size;
-    checkpoint_interval_bytes_ = checkpoint_interval_bytes;
+    checkpoint_interval_bytes_ = std::max<uint64_t>(checkpoint_interval_bytes, 1);
     uncommitted_bytes_ = 0;
+    block_hash_ = manifest::Sha256{};
 
-    // 1. Query SQLite for authoritative durable offset
     storage::TaskRecord record;
-    auto err = db_.get_task(task_id_, record);
-    if (err != core::ErrorCode::kOk) {
+    if (auto err = db_.get_task(task_id_, record); err != core::ErrorCode::kOk) {
         return err;
     }
 
-    durable_offset_ = record.durable_offset;
-
-    // 2. Prepare staging file
-    std::filesystem::path staging_dir = destination_root / ".dibyt-staging";
     std::error_code ec;
+    const std::filesystem::path staging_dir = destination_root / kStagingDirName;
     std::filesystem::create_directories(staging_dir, ec);
     if (ec) {
         return core::ErrorCode::kStorageError;
     }
-
     staging_path_ = staging_dir / ("task_" + task_id_.value() + ".part");
 
-    // 3. Crash recovery reconciliation on disk: truncate staging file back to SQLite durable offset
+    // Trust only bytes whose recorded block hash still matches the file.
+    uint64_t verified = 0;
+    if (auto err = verify_staged_blocks(verified); err != core::ErrorCode::kOk) {
+        return err;
+    }
+    if (verified != record.durable_offset) {
+        if (auto err = db_.rewind_checkpoint(task_id_, verified); err != core::ErrorCode::kOk) {
+            return err;
+        }
+    }
+    durable_offset_ = verified;
+
+    // Cut off anything after the verified prefix (bytes written after the last
+    // checkpoint, or a damaged block), then append from there.
     if (std::filesystem::exists(staging_path_, ec)) {
-        uint64_t on_disk_size = std::filesystem::file_size(staging_path_, ec);
-        if (!ec && on_disk_size > durable_offset_) {
-            // Un-checkpointed dirty bytes exist due to prior crash; truncate to durable offset
+        if (std::filesystem::file_size(staging_path_, ec) != durable_offset_ || ec) {
             std::filesystem::resize_file(staging_path_, durable_offset_, ec);
             if (ec) {
                 return core::ErrorCode::kStorageError;
             }
         }
-    }
-
-    // 4. Open in read/write binary mode
-    stream_.open(staging_path_, std::ios::in | std::ios::out | std::ios::binary);
-    if (!stream_.is_open()) {
-        // If file didn't exist yet, create it
-        stream_.clear();
-        stream_.open(staging_path_, std::ios::out | std::ios::binary);
-        stream_.close();
-        stream_.open(staging_path_, std::ios::in | std::ios::out | std::ios::binary);
-        if (!stream_.is_open()) {
+    } else {
+        std::ofstream create(staging_path_, std::ios::binary);
+        if (!create.is_open()) {
             return core::ErrorCode::kStorageError;
         }
     }
 
-    // Seek to durable offset
+    stream_.open(staging_path_, std::ios::in | std::ios::out | std::ios::binary);
+    if (!stream_.is_open()) {
+        return core::ErrorCode::kStorageError;
+    }
     stream_.seekp(static_cast<std::streamoff>(durable_offset_));
+    return core::ErrorCode::kOk;
+}
+
+core::ErrorCode CheckpointStream::verify_staged_blocks(uint64_t& out_verified) {
+    out_verified = 0;
+    std::vector<storage::BlockRecord> blocks;
+    if (auto err = db_.list_blocks(task_id_, blocks); err != core::ErrorCode::kOk) {
+        return err;
+    }
+    std::ifstream in(staging_path_, std::ios::binary);
+    if (!in.is_open()) {
+        return core::ErrorCode::kOk; // no staged file: nothing to trust
+    }
+    std::vector<uint8_t> buffer(65536);
+    for (const auto& block : blocks) {
+        if (block.start_offset != out_verified) {
+            break;
+        }
+        manifest::Sha256 hash;
+        uint64_t left = block.end_offset - block.start_offset;
+        while (left > 0) {
+            const auto want = static_cast<std::streamsize>(std::min<uint64_t>(left, buffer.size()));
+            in.read(reinterpret_cast<char*>(buffer.data()), want);
+            const auto got = static_cast<size_t>(in.gcount());
+            if (got == 0) {
+                break;
+            }
+            hash.update(std::span<const uint8_t>(buffer.data(), got));
+            left -= got;
+        }
+        if (left != 0 || hash.final_hex() != block.sha256) {
+            break; // file is shorter or the bytes changed
+        }
+        out_verified = block.end_offset;
+    }
     return core::ErrorCode::kOk;
 }
 
@@ -86,6 +129,9 @@ core::ErrorCode CheckpointStream::write_chunk(
     if (offset != durable_offset_ + uncommitted_bytes_) {
         return core::ErrorCode::kProtocolViolation;
     }
+    if (data.size() > total_expected_size_ - offset) {
+        return core::ErrorCode::kProtocolViolation; // more bytes than the file has
+    }
 
     if (data.empty()) {
         return core::ErrorCode::kOk;
@@ -100,6 +146,7 @@ core::ErrorCode CheckpointStream::write_chunk(
         return core::ErrorCode::kStorageError;
     }
 
+    block_hash_.update(data);
     uncommitted_bytes_ += data.size();
 
     // Check if checkpoint interval has elapsed or end-of-file reached
@@ -115,9 +162,16 @@ core::ErrorCode CheckpointStream::write_chunk(
     return core::ErrorCode::kOk;
 }
 
+core::ErrorCode CheckpointStream::checkpoint_now() {
+    if (uncommitted_bytes_ == 0) {
+        return core::ErrorCode::kOk;
+    }
+    return commit_checkpoint_internal(durable_offset_ + uncommitted_bytes_);
+}
+
 core::ErrorCode CheckpointStream::commit_checkpoint_internal(uint64_t offset) {
-    // 1. Flush the stream buffer and force the bytes to stable storage. The offset
-    //    must never be recorded (or acknowledged) before the data it covers is durable.
+    // 1. Force the bytes to stable storage. The offset must never be recorded (or
+    //    acknowledged) before the data it covers is durable.
     stream_.flush();
     if (stream_.bad()) {
         return core::ErrorCode::kStorageError;
@@ -126,18 +180,12 @@ core::ErrorCode CheckpointStream::commit_checkpoint_internal(uint64_t offset) {
         return err;
     }
 
-    // 2. Commit transactionally to SQLite (WAL, synchronous=FULL)
-    storage::Transaction txn(db_);
-    auto err = db_.update_checkpoint(task_id_, offset);
-    if (err != core::ErrorCode::kOk) {
+    // 2. Record the block hash and the new offset in one transaction.
+    if (auto err = db_.commit_block(task_id_, durable_offset_, offset, block_hash_.final_hex());
+        err != core::ErrorCode::kOk) {
         return err;
     }
-    err = txn.commit();
-    if (err != core::ErrorCode::kOk) {
-        return err;
-    }
-
-    // 3. Advance internal durable offset
+    block_hash_ = manifest::Sha256{};
     durable_offset_ = offset;
     uncommitted_bytes_ = 0;
     return core::ErrorCode::kOk;
@@ -148,10 +196,23 @@ core::ErrorCode CheckpointStream::finalize_transfer() {
         return core::ErrorCode::kIntegrityMismatch;
     }
     if (stream_.is_open()) {
-        stream_.flush();
         stream_.close();
     }
     return core::ErrorCode::kOk;
+}
+
+void CheckpointStream::discard() noexcept {
+    if (stream_.is_open()) {
+        stream_.close();
+    }
+    uncommitted_bytes_ = 0;
+    if (!staging_path_.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(staging_path_, ec);
+    }
+    if (!task_id_.empty() && db_.rewind_checkpoint(task_id_, 0) == core::ErrorCode::kOk) {
+        durable_offset_ = 0;
+    }
 }
 
 core::ErrorCode reconcile_reconnect(

@@ -1,6 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <vector>
 #include "common/transfer/checkpoint.hpp"
@@ -93,7 +94,10 @@ int main() {
     {
         dibyt::storage::TaskRecord final_task;
         assert(db.get_task(task.id, final_task) == dibyt::core::ErrorCode::kOk);
-        assert(final_task.status == dibyt::storage::TaskStatus::kCompleted);
+        // All bytes are durable, but the task is not complete until the file is
+        // verified and moved into place by the transfer engine.
+        assert(final_task.durable_offset == 5000);
+        assert(final_task.status != dibyt::storage::TaskStatus::kCompleted);
 
         dibyt::transfer::ReconcileRequest req;
         req.session_id = dibyt::core::SessionId("sess_01");
@@ -106,6 +110,50 @@ int main() {
         assert(dibyt::transfer::reconcile_reconnect(req, final_task, result) == dibyt::core::ErrorCode::kOk);
         assert(result.can_resume);
         assert(result.resume_offset == 1100);
+    }
+
+    // 4. Staged bytes are trusted only while their block hashes match: damage inside
+    //    the second block makes a resume keep the first block only.
+    {
+        dibyt::storage::TaskRecord t2 = task;
+        t2.id = dibyt::core::TaskId("task_corrupt_02");
+        t2.relative_path = "corrupt.bin";
+        t2.total_size = 3000;
+        assert(db.insert_task(t2) == dibyt::core::ErrorCode::kOk);
+        std::filesystem::path part;
+        {
+            dibyt::transfer::CheckpointStream stream(db);
+            assert(stream.open_or_resume(temp_dir, t2.id, 3000, 1000) == dibyt::core::ErrorCode::kOk);
+            std::vector<uint8_t> data(2500, 0x42);
+            bool committed = false;
+            assert(stream.write_chunk(0, std::span(data).first(1000), committed) == dibyt::core::ErrorCode::kOk);
+            assert(stream.write_chunk(1000, std::span(data).subspan(1000), committed) == dibyt::core::ErrorCode::kOk);
+            assert(stream.durable_offset() == 2500);
+            part = stream.staging_path();
+        }
+        {
+            std::fstream f(part, std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(1700);
+            f.put(0x00); // one flipped byte in the block [1000, 2500)
+        }
+        dibyt::transfer::CheckpointStream resumed(db);
+        assert(resumed.open_or_resume(temp_dir, t2.id, 3000, 1000) == dibyt::core::ErrorCode::kOk);
+        assert(resumed.durable_offset() == 1000);
+        assert(std::filesystem::file_size(part) == 1000);
+        dibyt::storage::TaskRecord rec;
+        assert(db.get_task(t2.id, rec) == dibyt::core::ErrorCode::kOk && rec.durable_offset == 1000);
+
+        // A staging file deleted behind our back means nothing is trusted.
+        resumed.discard();
+        assert(!std::filesystem::exists(part));
+        dibyt::transfer::CheckpointStream again(db);
+        assert(again.open_or_resume(temp_dir, t2.id, 3000, 1000) == dibyt::core::ErrorCode::kOk);
+        assert(again.durable_offset() == 0);
+
+        // Writing past the file size is refused.
+        std::vector<uint8_t> too_much(3001, 1);
+        bool committed = false;
+        assert(again.write_chunk(0, too_much, committed) == dibyt::core::ErrorCode::kProtocolViolation);
     }
 
     db.close();
