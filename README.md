@@ -28,8 +28,9 @@ file contents.
 | Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) and typed handshake/manifest/error payloads | Implemented |
 | Staging with SHA-256 verification and atomic rename | Implemented |
 | Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
-| Parallel transfer engine | Local directory copy only (no network yet) |
-| `dibyt-server` data plane: token handshake, manifest serving, limits, timeouts, graceful shutdown | Implemented (no file bytes served yet) |
+| Parallel transfer engine | Implemented: remote download from `dibyt-server` over TCP (one authenticated session per worker) and local folder copy; every file SHA-256 verified before an atomic move |
+| `dibyt-server` data plane: token handshake, manifest serving, file chunks for published files only, limits, timeouts, graceful shutdown | Implemented |
+| Resume of an interrupted download, pause/cancel | Not started (Phase 05) |
 | Management API (`apps/api`) | In-process router only: `/health`, `/api/v1/status` (bearer auth). No HTTP listener; status counters are never recorded, so they read 0 |
 | Dashboard (`apps/dashboard`) | Placeholder page that calls `http://127.0.0.1:9081/api/v1/status`, which nothing serves yet; lint, tests and build pass |
 | Cloud accounts, devices, share links, remote commands | Not started |
@@ -83,6 +84,14 @@ dibyt publish --path /path/to/data --name dataset_01 --db ~/.dibyt/state.db
 # Publish a new manifest version of the same collection after files change
 dibyt publish --path /path/to/data --db ~/.dibyt/state.db --collection col_<ULID>
 
+# Serve the published collections (token file: one token of 16+ characters per line)
+dibyt-server --db ~/.dibyt/state.db --token-file ~/.dibyt/tokens
+
+# On another machine: download a collection, verifying every file's SHA-256
+DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ULID> --host <server> --port 9080 \
+    --dest /path/to/downloads --workers 4 [--overwrite] [--json]
+# (or --token-file <file> instead of the environment variable)
+
 # Copy a local directory with parallel workers and SHA-256 verification
 dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--overwrite] [--json]
 
@@ -90,7 +99,9 @@ dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--over
 dibyt status [--json]
 ```
 
-Remote fetch, share links, and pause/resume are planned; see the [Endgame Plan](docs/ENDGAME-PLAN.md).
+`fetch` never replaces an existing file unless `--overwrite` is given. DFP/1 is not encrypted: use it on
+loopback, a private network, or a VPN. An interrupted download starts again from the beginning (resume
+is Phase 05). Share links and pause/resume are planned; see the [Endgame Plan](docs/ENDGAME-PLAN.md).
 
 ## Docker Compose
 

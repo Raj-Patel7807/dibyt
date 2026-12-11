@@ -44,18 +44,18 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 | Manifest scanner, path sanitization, SHA-256 | `src/common/manifest` | Implemented | `test_manifest` |
 | Frame codec (24-byte header, CRC32, 16 MiB cap) and typed payloads (handshake, manifest, error) | `src/common/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
 | TCP socket wrapper, listener, frame send/recv | `src/common/networking` | Implemented | Per-call payload cap, no SIGPIPE on closed peers; used by `src/server` |
-| Staging + SHA-256 verify + atomic rename | `src/common/transfer/staging` | Implemented | `test_staging` |
+| Staging + SHA-256 verify + atomic rename | `src/common/transfer/staging` | Implemented | Destination path checked through `FilesystemJail` at open and again before the move; `.dibyt-staging` reserved; no-overwrite uses a hard link so a file created meanwhile is never replaced (`conflict`); `test_staging` |
 | Checkpoint stream | `src/common/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
 | Local metadata store | `src/common/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
-| Lease scheduler (LPT, fencing) | `src/common/transfer/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`) |
-| Transfer engine | `src/common/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
+| Lease scheduler (LPT, fencing) | `src/common/transfer/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`); `renew_lease` keeps long files leased and is the fence check before a file is moved into place |
+| Transfer engine | `src/common/transfer/engine`, `remote` | Implemented (no resume) | Remote download over DFP/1 (one session per worker, one 1 MiB chunk in flight) and local copy share one worker loop; untrusted manifest checked (`validate_remote_manifest`); network errors retried with backoff; `test_remote_transfer`, `test_two_process_transfer`. An interrupted file restarts from 0 (Phase 05) |
 | Retry classification / backoff | `src/common/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
 | Logging, config, metrics | `src/common/logger`, `src/common/config` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
 | Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; jail containment is checked per path component after resolving symlinks (`test_security`); no TLS |
 | REST router | `apps/api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet; `MetricsRegistry` counters it reports are never recorded |
-| Data-plane server | `src/server`, `apps/server` | Implemented (manifest only) | Bounded sessions, handshake with token auth, manifest serving from SQLite, timeouts, graceful SIGINT/SIGTERM; `DataPlaneServerIntegrationTest`. No file bytes served yet (Phase 04) |
+| Data-plane server | `src/server`, `apps/server` | Implemented | Bounded sessions, handshake with token auth, manifest serving from SQLite, `CHUNK_REQ` for manifest files only (jail, size/mtime checks, in-order hash refuses the last chunk of a changed file), timeouts, graceful SIGINT/SIGTERM; `test_server`, `test_remote_transfer` |
 | CLI `publish` | `apps/client` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
-| CLI `fetch` | `apps/client` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
+| CLI `fetch` | `apps/client` | Implemented | `--collection --host --port` downloads from `dibyt-server` (token from `--token-file` or `DIBYT_ACCESS_TOKEN`); `--path` copies locally |
 | CLI `status` | `apps/client` | Stub | Always prints "idle" |
 | Web dashboard | `apps/dashboard` | Stub | Single page that requests `127.0.0.1:9081/api/v1/status`, which nothing serves (the page says so); contract mirror is tested |
 | Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Partial | Compose verified locally: both images build; server starts, listens and is reachable on host `127.0.0.1:9080`, refuses to start without a token; dashboard serves its page on `127.0.0.1:3000` (placeholder). systemd unit not exercised |
@@ -75,7 +75,7 @@ Each phase ends with passing tests for its scope, updated docs, and local commit
 | 01 | Architecture and contracts | 00 | Agent/cloud/data-plane contracts documented; protocol and command state machine defined in code with tests | Complete |
 | 02 | Durable local storage | 01 | Real SQLite with versioned migrations; state survives process restart in tests | Complete |
 | 03 | TCP server and protocol lifecycle | 02 | `dibyt-server` accepts connections, handshake with auth, serves manifest; integration test over loopback | Complete |
-| 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Pending |
+| 04 | Remote agent transfer | 03 | `dibyt fetch` downloads a collection over TCP and verifies SHA-256 in an integration test | Done: `test_two_process_transfer` (separate `dibyt-server` and `dibyt` processes, SHA-256 compared with `sha256sum`) and `test_remote_transfer` |
 | 05 | Pause/resume/cancel/recovery | 04 | Killed transfer resumes from durable offset without re-sending verified bytes (test) | Pending |
 | 06 | CLI, local API, self-hosted mode | 05 | Local HTTP API served by agent; self-hosted flow works without cloud account (test) | Pending |
 | 07 | Cloud control plane | 01 | Accounts, devices, collection metadata API with DB; no file-byte endpoints (tests) | Pending |

@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Remote transfer (Phase 04): `dibyt fetch --collection <id> --host --port` downloads a published collection from `dibyt-server` over DFP/1 with parallel workers, one authenticated session each. New `CHUNK_REQ` message; `DATA_CHUNK` carries file bytes (≤ 1 MiB, one request in flight per session).
+- The server serves only files listed in a published manifest, opened through `FilesystemJail`, and refuses files that changed since publishing (size, modification time, and an in-order SHA-256 that withholds the last chunk on mismatch).
+- Receivers validate the manifest (canonical paths, no staging folder, no case duplicates or file/folder clashes, SHA-256 format, totals) and verify every file's SHA-256 before moving it into place.
+- Scheduler `renew_lease`: long files keep their lease, and a worker that lost its lease cannot publish the file.
+- Tests: `test_remote_transfer` (loopback server + engine) and `test_two_process_transfer` (separate `dibyt-server` and `dibyt` processes).
 - Data-plane server (`src/server`, `dibyt-server`): DFP/1 handshake with token auth and version check, manifest serving from SQLite, heartbeat, bounded concurrent sessions, handshake/idle timeouts, strictly increasing request IDs, graceful shutdown on SIGINT/SIGTERM. Loopback by default; refuses to start without an access token.
 - Typed DFP/1 payloads (handshake, manifest, error) with strict decoders; stable numeric error codes including `unauthorized` and `rate_limited`.
 - `dibyt publish --db <file> [--collection <id>]` records collections and versioned manifests for the server.
@@ -26,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- Staging: a symlink in the destination could redirect a write outside it, and the no-overwrite policy could still replace a file created during the transfer; `--overwrite` removed the old file before renaming (not atomic). An existing target now returns `conflict` instead of `storage_error`.
+- The transfer engine verified local copies against a hash computed from the source at copy time instead of the manifest hash.
 - `FilesystemJail` compared paths as strings, so a symlink inside the jail pointing to a sibling directory sharing the jail's name prefix (`/srv/jail` vs `/srv/jail_old`) was accepted. Containment is now checked per path component after resolving symlinks.
 - Docker Compose: the server bound to loopback inside its container (unreachable through the port mapping) and its token file was never mounted; both fixed. The dashboard and its Dockerfile are labelled as placeholders.
 - Sends no longer raise SIGPIPE when a peer disconnects; frame reads enforce a per-call payload cap before allocating.

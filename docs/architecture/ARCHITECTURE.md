@@ -34,7 +34,7 @@ data-plane server. The applications in `apps/` stay thin: `client` (`dibyt`), `s
 
 | Mode | Description | v1 support |
 |---|---|---|
-| **Local** | Publish and fetch on one machine through the CLI | Supported. Local copy works today; the networked path comes in Phase 04. |
+| **Local** | Publish and fetch on one machine through the CLI | Supported: `dibyt fetch --path` (copy) or `--collection` against a local `dibyt-server`. |
 | **Self-hosted LAN** | Publisher agent or always-on host serves on a LAN; recipients connect by `host:port` + access token. No cloud account. | Supported (Phases 03–06) |
 | **Hybrid** | Cloud control plane for accounts, devices, shares, and commands. Bytes go directly from the publisher's agent or self-hosted host to the recipient's agent. | Supported **only when the source is reachable** from the recipient: same LAN, public IP or port forward, or an always-on self-hosted host (D-009). Phases 07–10. |
 | NAT traversal / hole punching | | **Not supported in v1** |
