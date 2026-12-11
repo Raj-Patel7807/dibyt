@@ -26,7 +26,8 @@ struct CommandOptions {
     uint32_t workers{4};
     std::string dest_dir;
     std::string db_path;        // publish: SQLite state database to record the manifest in
-    std::string collection_id;  // publish: existing collection to add a new manifest version to
+    std::string collection_id;  // publish: collection to add a version to; fetch: collection to download
+    std::string token_file;     // fetch: file holding the access token (else DIBYT_ACCESS_TOKEN)
     bool json{false};
     bool quiet{false};
     bool verbose{false};

@@ -77,6 +77,8 @@ ExitCode parse_arguments(
             out_opts.db_path = args[++i];
         } else if (arg == "--collection" && i + 1 < args.size()) {
             out_opts.collection_id = args[++i];
+        } else if (arg == "--token-file" && i + 1 < args.size()) {
+            out_opts.token_file = args[++i];
         } else if (arg == "--port" && i + 1 < args.size()) {
             uint32_t port = 0;
             if (!parse_number(args[++i], 1, 65535, port)) {
@@ -117,6 +119,10 @@ ExitCode parse_arguments(
             out_error_msg = "--dest <directory> is required for 'fetch'";
             return ExitCode::kUsageError;
         }
+        if (out_opts.path.empty() == out_opts.collection_id.empty()) {
+            out_error_msg = "'fetch' needs exactly one source: --collection <id> (remote) or --path <dir> (local)";
+            return ExitCode::kUsageError;
+        }
     } else if (out_opts.command == "status") {
         // Status does not require additional arguments
     } else {
@@ -142,13 +148,21 @@ void print_help(std::string_view subcommand) {
     }
 
     if (subcommand == "fetch") {
-        std::cout << "Usage: dibyt fetch --dest <dir> [--path <src>] [--workers <N>] [--overwrite] [--json]\n\n"
-                  << "Download a published file collection concurrently using parallel TCP streams.\n\n"
+        std::cout << "Usage: dibyt fetch --collection <col_id> --dest <dir> [--host <addr>] [--port <n>]\n"
+                  << "                   [--token-file <file>] [--workers <N>] [--overwrite] [--json]\n"
+                  << "       dibyt fetch --path <src_dir> --dest <dir> [--workers <N>] [--overwrite] [--json]\n\n"
+                  << "Download a published collection from a dibyt-server, or copy a local folder.\n"
+                  << "Every file is checked against its SHA-256 before it appears in --dest.\n\n"
                   << "Options:\n"
-                  << "  --dest <dir>     Destination root directory to write verified files (required)\n"
-                  << "  --path <dir>     Source directory path (for local transfers)\n"
-                  << "  --workers <N>    Number of parallel TCP workers (default: 4, max: 32)\n"
-                  << "  --overwrite      Allow overwriting existing files in destination\n"
+                  << "  --collection <id> Collection to download from the server\n"
+                  << "  --host <addr>    Server address (default: 127.0.0.1)\n"
+                  << "  --port <n>       Server port (default: 9080)\n"
+                  << "  --token-file <f> File whose first line is the access token\n"
+                  << "                   (default: the DIBYT_ACCESS_TOKEN environment variable)\n"
+                  << "  --path <dir>     Local source folder (copy instead of download)\n"
+                  << "  --dest <dir>     Destination folder for verified files (required)\n"
+                  << "  --workers <N>    Parallel workers, each with its own connection (default: 4, max: 32)\n"
+                  << "  --overwrite      Replace files that already exist in the destination\n"
                   << "  --json           Format output as machine-readable JSON\n";
         return;
     }
@@ -157,7 +171,7 @@ void print_help(std::string_view subcommand) {
               << "Usage: dibyt <command> [options]\n\n"
               << "Commands:\n"
               << "  publish          Scan and publish an immutable file collection manifest\n"
-              << "  fetch            Fetch a collection with parallel TCP streams and resume\n"
+              << "  fetch            Download a collection from a dibyt-server (or copy a folder)\n"
               << "  status           Inspect active transfers and daemon health\n"
               << "  help             Display help for a specific command\n\n"
               << "Global Options:\n"

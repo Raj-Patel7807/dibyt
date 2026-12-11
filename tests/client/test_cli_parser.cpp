@@ -54,6 +54,32 @@ int main() {
         assert(dibyt::cli::parse_arguments(2, args, opts, err) == dibyt::cli::ExitCode::kUsageError);
     }
 
+    // 5. fetch needs exactly one source: --collection (remote) or --path (local)
+    {
+        const auto parse = [](std::vector<std::string> words, dibyt::cli::CommandOptions& opts) {
+            std::vector<char*> argv;
+            for (auto& w : words) {
+                argv.push_back(w.data());
+            }
+            std::string err;
+            return dibyt::cli::parse_arguments(static_cast<int>(argv.size()), argv.data(), opts, err);
+        };
+        dibyt::cli::CommandOptions remote;
+        assert(parse({"dibyt", "fetch", "--collection", "col_X", "--dest", "out", "--host", "10.0.0.2",
+                      "--port", "9090", "--token-file", "tok"},
+                     remote) == dibyt::cli::ExitCode::kSuccess);
+        assert(remote.collection_id == "col_X" && remote.host == "10.0.0.2" && remote.port == 9090);
+        assert(remote.token_file == "tok");
+
+        dibyt::cli::CommandOptions both;
+        assert(parse({"dibyt", "fetch", "--collection", "col_X", "--path", "src", "--dest", "out"}, both) ==
+               dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions neither;
+        assert(parse({"dibyt", "fetch", "--dest", "out"}, neither) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions local;
+        assert(parse({"dibyt", "fetch", "--path", "src", "--dest", "out"}, local) == dibyt::cli::ExitCode::kSuccess);
+    }
+
     std::cout << "[SMOKE_TEST_PASSED] CLI parsing and validation logic verified successfully.\n";
     return 0;
 }

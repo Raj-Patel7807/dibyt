@@ -5,8 +5,6 @@
 
 namespace dibyt::observability {
 
-namespace {
-
 std::optional<std::string> get_env_var(const char* name) {
 #if defined(_MSC_VER)
     char* buf = nullptr;
@@ -25,6 +23,8 @@ std::optional<std::string> get_env_var(const char* name) {
     return std::nullopt;
 #endif
 }
+
+namespace {
 
 // Parses a whole decimal string into T. Rejects empty input, signs, trailing
 // characters and values outside T's range, so a bad env value can never throw

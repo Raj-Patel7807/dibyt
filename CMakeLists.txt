@@ -64,6 +64,7 @@ add_library(dibyt_common STATIC
     src/common/storage/file_sync.cpp
     src/common/transfer/checkpoint.cpp
     src/common/transfer/engine.cpp
+    src/common/transfer/remote.cpp
     src/common/transfer/scheduler.cpp
     src/common/transfer/staging.cpp
 )
@@ -132,6 +133,18 @@ if(DIBYT_BUILD_TESTS)
 
     dibyt_add_test(test_server tests/server/test_server.cpp dibyt_server)
     set_tests_properties(test_server PROPERTIES TIMEOUT 120)
+
+    dibyt_add_test(test_remote_transfer tests/server/test_remote_transfer.cpp dibyt_server)
+    set_tests_properties(test_remote_transfer PROPERTIES TIMEOUT 120)
+
+    # Two independent processes: `dibyt-server` serves a folder published with
+    # `dibyt publish --db`, and `dibyt fetch` downloads it over TCP.
+    if(UNIX)
+        add_test(NAME test_two_process_transfer
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/two_process_transfer.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_two_process_transfer PROPERTIES TIMEOUT 120)
+    endif()
 
     dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)
 

@@ -31,6 +31,9 @@ struct RuntimeConfig {
     bool tls_enabled{false};
 };
 
+// Value of an environment variable, or nullopt if it is not set.
+[[nodiscard]] std::optional<std::string> get_env_var(const char* name);
+
 // Strict validation of configuration parameters
 [[nodiscard]] core::ErrorCode validate_config(
     const RuntimeConfig& cfg, 

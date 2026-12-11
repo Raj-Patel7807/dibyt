@@ -1,7 +1,9 @@
 #include <iostream>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 #include "cli_parser.hpp"
+#include "common/config.hpp"
 #include "common/contracts.hpp"
 #include "common/version.hpp"
 #include "common/manifest/manifest.hpp"
@@ -100,6 +102,53 @@ dibyt::core::ErrorCode persist_manifest(const std::string& db_path,
     return ErrorCode::kOk;
 }
 
+// Reads the access token: first non-empty, non-comment line of --token-file, or the
+// DIBYT_ACCESS_TOKEN environment variable. The token is never printed.
+bool read_token(const std::string& token_file, std::string& out, std::string& error) {
+    if (token_file.empty()) {
+        out = dibyt::observability::get_env_var("DIBYT_ACCESS_TOKEN").value_or("");
+    } else {
+        std::ifstream in(token_file);
+        if (!in) {
+            error = "cannot read token file " + token_file;
+            return false;
+        }
+        std::string line;
+        while (out.empty() && std::getline(in, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+                line.pop_back();
+            }
+            const auto start = line.find_first_not_of(" \t");
+            if (start != std::string::npos && line[start] != '#') {
+                out = line.substr(start);
+            }
+        }
+    }
+    if (out.empty()) {
+        error = "no access token: use --token-file or set DIBYT_ACCESS_TOKEN";
+        return false;
+    }
+    return true;
+}
+
+dibyt::cli::ExitCode exit_code_for(dibyt::core::ErrorCode err) {
+    using dibyt::core::ErrorCode;
+    switch (err) {
+        case ErrorCode::kNetworkError:
+        case ErrorCode::kRateLimited:
+        case ErrorCode::kUnauthorized:
+        case ErrorCode::kProtocolViolation:
+        case ErrorCode::kNotFound:
+            return dibyt::cli::ExitCode::kNetworkFailure;
+        case ErrorCode::kIntegrityMismatch:
+        case ErrorCode::kSourceMutated:
+        case ErrorCode::kSecurityViolation:
+            return dibyt::cli::ExitCode::kIntegrityFailure;
+        default:
+            return dibyt::cli::ExitCode::kStorageError;
+    }
+}
+
 } // namespace
 
 // Thin CLI main dispatcher: parses arguments and delegates execution to library subsystems
@@ -185,19 +234,24 @@ int main(int argc, char* argv[]) {
     }
 
     if (opts.command == "fetch") {
-        if (opts.path.empty()) {
-            std::cerr << "Error: --path <source_dir> is currently required for local fetch.\n";
+        const bool remote = !opts.collection_id.empty();
+        std::string token;
+        std::string token_error;
+        if (remote && !read_token(opts.token_file, token, token_error)) {
+            std::cerr << "Error: " << token_error << "\n";
             return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
         }
 
-        dibyt::manifest::ScannerOptions scan_opts;
         dibyt::manifest::Manifest manifest;
-        auto scan_err = dibyt::manifest::build_collection_manifest(
-            opts.path, "fetch_job", scan_opts, manifest
-        );
-        if (scan_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Scan failed: " << dibyt::core::error_code_to_string(scan_err) << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
+        if (!remote) {
+            dibyt::manifest::ScannerOptions scan_opts;
+            auto scan_err = dibyt::manifest::build_collection_manifest(
+                opts.path, "fetch_job", scan_opts, manifest
+            );
+            if (scan_err != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Scan failed: " << dibyt::core::error_code_to_string(scan_err) << "\n";
+                return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
+            }
         }
 
         std::filesystem::path db_path = std::filesystem::path(opts.dest_dir) / ".dibyt-staging" / "meta.db";
@@ -215,13 +269,31 @@ int main(int argc, char* argv[]) {
             : dibyt::transfer::OverwritePolicy::kDisallow;
 
         dibyt::transfer::TransferEngine engine(db, config);
-        auto transfer_err = engine.execute_local_parallel_transfer(opts.path, opts.dest_dir, manifest);
+        dibyt::core::ErrorCode transfer_err;
+        if (remote) {
+            if (!dibyt::networking::init_network_subsystem()) {
+                std::cerr << "Error: cannot initialise networking\n";
+                return static_cast<int>(dibyt::cli::ExitCode::kNetworkFailure);
+            }
+            dibyt::transfer::RemoteEndpoint endpoint;
+            endpoint.host = opts.host;
+            endpoint.port = opts.port;
+            endpoint.token = token;
+            transfer_err = engine.execute_remote_transfer(endpoint, opts.collection_id, opts.dest_dir, manifest);
+            dibyt::networking::shutdown_network_subsystem();
+        } else {
+            transfer_err = engine.execute_local_parallel_transfer(opts.path, opts.dest_dir, manifest);
+        }
 
         db.close();
 
         if (transfer_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Transfer failed: " << dibyt::core::error_code_to_string(transfer_err) << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kIntegrityFailure);
+            std::cerr << "Transfer failed: " << dibyt::core::error_code_to_string(transfer_err);
+            if (!engine.last_remote_error().empty()) {
+                std::cerr << " (" << engine.last_remote_error() << ")";
+            }
+            std::cerr << "\n";
+            return static_cast<int>(exit_code_for(transfer_err));
         }
 
         if (opts.json) {
@@ -229,11 +301,12 @@ int main(int argc, char* argv[]) {
                       << "  \"status\": \"completed\",\n"
                       << "  \"transfer_id\": \"" << engine.last_transfer_id().value() << "\",\n"
                       << "  \"files_transferred\": " << manifest.files.size() << ",\n"
+                      << "  \"bytes_transferred\": " << manifest.total_size_bytes << ",\n"
                       << "  \"destination\": \"" << opts.dest_dir << "\"\n"
                       << "}\n";
         } else {
-            std::cout << "Transfer complete: " << manifest.files.size() 
-                      << " files written to " << opts.dest_dir << "\n";
+            std::cout << "Transfer complete: " << manifest.files.size() << " files ("
+                      << manifest.total_size_bytes << " bytes) written to " << opts.dest_dir << "\n";
         }
         return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
     }

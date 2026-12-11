@@ -2,7 +2,6 @@
 #include <charconv>
 #include <chrono>
 #include <csignal>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -42,19 +41,7 @@ struct Options {
 };
 
 std::string env_or_empty(const char* name) {
-#if defined(_MSC_VER)
-    char* buf = nullptr;
-    size_t len = 0;
-    std::string out;
-    if (_dupenv_s(&buf, &len, name) == 0 && buf != nullptr) {
-        out = buf;
-        free(buf);
-    }
-    return out;
-#else
-    const char* v = std::getenv(name);
-    return v != nullptr ? std::string(v) : std::string();
-#endif
+    return dibyt::observability::get_env_var(name).value_or("");
 }
 
 bool parse_u32(const std::string& text, uint32_t min, uint32_t max, uint32_t& out) {
