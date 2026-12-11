@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include "common/types.hpp"
 #include "common/error.hpp"
 
@@ -56,6 +57,23 @@ struct ScannerOptions {
     const std::filesystem::path& absolute_path, 
     std::string& out_hex
 );
+
+// Incremental SHA-256: feed bytes with update(), then read the digest once.
+class Sha256 {
+public:
+    Sha256();
+    void update(std::span<const uint8_t> bytes);
+    // Finishes the digest: 64 lowercase hex characters. Call once.
+    [[nodiscard]] std::string final_hex();
+
+private:
+    void transform();
+
+    uint8_t data_[64];
+    size_t datalen_{0};
+    uint64_t bitlen_{0};
+    uint32_t state_[8];
+};
 
 // Generate an immutable collection manifest by scanning a directory root
 [[nodiscard]] core::ErrorCode build_collection_manifest(

@@ -2,6 +2,8 @@
 #include <iostream>
 #include <filesystem>
 #include <fstream>
+#include <span>
+#include <vector>
 #include "common/manifest/manifest.hpp"
 
 // Test suite for generic manifest model and deterministic scanning
@@ -61,6 +63,30 @@ int main() {
         f1 << "tampered";
     }
     assert(dibyt::manifest::verify_source_integrity(temp_dir, manifest) == dibyt::core::ErrorCode::kSourceMutated);
+
+    // 5. Incremental SHA-256: known answers, and split updates equal one update
+    {
+        const std::string abc = "abc";
+        dibyt::manifest::Sha256 one;
+        one.update(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(abc.data()), abc.size()));
+        assert(one.final_hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        dibyt::manifest::Sha256 empty;
+        assert(empty.final_hex() == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+        std::vector<uint8_t> data(1000);
+        for (size_t i = 0; i < data.size(); ++i) {
+            data[i] = static_cast<uint8_t>(i * 7);
+        }
+        dibyt::manifest::Sha256 whole;
+        whole.update(data);
+        dibyt::manifest::Sha256 parts;
+        const std::span<const uint8_t> all(data);
+        parts.update(all.first(1));
+        parts.update(all.subspan(1, 63));
+        parts.update(all.subspan(64, 500));
+        parts.update(all.subspan(564));
+        assert(whole.final_hex() == parts.final_hex());
+    }
 
     // Cleanup
     std::filesystem::remove_all(temp_dir);
