@@ -1,7 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <thread>
-#include "common/tcp.hpp"
+#include "common/networking/tcp.hpp"
 
 // Test suite for RAII TCP transport and loopback frame exchange
 int main() {

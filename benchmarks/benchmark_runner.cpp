@@ -4,9 +4,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include "common/manifest.hpp"
-#include "common/database.hpp"
-#include "client/engine.hpp"
+#include "common/manifest/manifest.hpp"
+#include "common/storage/database.hpp"
+#include "common/transfer/engine.hpp"
 
 // Standalone reproducible benchmark runner evaluating throughput across peer/worker concurrency
 int main(int argc, char* argv[]) {

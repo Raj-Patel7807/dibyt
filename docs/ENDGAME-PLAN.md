@@ -39,25 +39,25 @@ Legend: **Implemented** = real behavior with tests. **Partial** = real code, mis
 
 | Area | Location | Status | Evidence |
 |---|---|---|---|
-| Core types, errors, version | `libs/core` | Implemented | `test_core_smoke` |
-| Contract v1: IDs, transfer/command state machines, wire error codes, timestamps | `contracts/v1`, `libs/core/contracts`, dashboard `src/contracts.ts` | Implemented | `ContractV1Test`, `contracts.test.ts` (both checked against `contract.json`) |
-| Manifest scanner, path sanitization, SHA-256 | `libs/manifest` | Implemented | `test_manifest` |
-| Frame codec (24-byte header, CRC32, 16 MiB cap) and typed payloads (handshake, manifest, error) | `libs/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
-| TCP socket wrapper, listener, frame send/recv | `libs/networking` | Implemented | Per-call payload cap, no SIGPIPE on closed peers; used by `libs/server` |
-| Staging + SHA-256 verify + atomic rename | `libs/transfer/staging` | Implemented | `test_staging` |
-| Checkpoint stream | `libs/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
-| Local metadata store | `libs/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
-| Lease scheduler (LPT, fencing) | `libs/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`) |
-| Transfer engine | `libs/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
-| Retry classification / backoff | `libs/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
-| Logging, config, metrics | `libs/observability` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
-| Token auth, filesystem jail | `libs/security` | Partial | In-memory token set checked in the DFP/1 handshake; no TLS |
-| REST router | `apps/dibyt-api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet |
-| Data-plane server | `libs/server`, `apps/dibyt-server` | Implemented (manifest only) | Bounded sessions, handshake with token auth, manifest serving from SQLite, timeouts, graceful SIGINT/SIGTERM; `DataPlaneServerIntegrationTest`. No file bytes served yet (Phase 04) |
-| CLI `publish` | `apps/dibyt-cli` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
-| CLI `fetch` | `apps/dibyt-cli` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
-| CLI `status` | `apps/dibyt-cli` | Stub | Always prints "idle" |
-| Web dashboard | `apps/dibyt-dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves; contract mirror is tested |
+| Core types, errors, version | `src/common` | Implemented | `test_core_smoke` |
+| Contract v1: IDs, transfer/command state machines, wire error codes, timestamps | `contracts/v1`, `src/common/contracts`, dashboard `src/contracts.ts` | Implemented | `ContractV1Test`, `contracts.test.ts` (both checked against `contract.json`) |
+| Manifest scanner, path sanitization, SHA-256 | `src/common/manifest` | Implemented | `test_manifest` |
+| Frame codec (24-byte header, CRC32, 16 MiB cap) and typed payloads (handshake, manifest, error) | `src/common/protocol` | Implemented | `test_protocol`; spec in `docs/protocol/PROTOCOL.md` |
+| TCP socket wrapper, listener, frame send/recv | `src/common/networking` | Implemented | Per-call payload cap, no SIGPIPE on closed peers; used by `src/server` |
+| Staging + SHA-256 verify + atomic rename | `src/common/transfer/staging` | Implemented | `test_staging` |
+| Checkpoint stream | `src/common/transfer/checkpoint` | Implemented | fsync before SQLite commit; resume truncates uncommitted bytes (`CheckpointUnitTest`, `RestartRecoveryTest`) |
+| Local metadata store | `src/common/storage` | Implemented | SQLite (WAL, synchronous=FULL), forward migrations, constraints, transactions; `StorageDatabaseUnitTest` (see [design/STORAGE.md](design/STORAGE.md)) |
+| Lease scheduler (LPT, fencing) | `src/common/transfer/scheduler` | Implemented | Leases, fences, completion, failures written through to SQLite; `restore_session` after restart (`RestartRecoveryTest`) |
+| Transfer engine | `src/common/transfer/engine` | Partial | Parallel *local directory* copy with verification; records a durable transfer with contract states; no network path |
+| Retry classification / backoff | `src/common/transfer/recovery.hpp` | Partial | Header-only helpers; not wired into a networked transfer |
+| Logging, config, metrics | `src/common/logger`, `src/common/config` | Partial | Secrets redacted, JSON lines escaped, bad env numbers rejected without throwing; no `/metrics` endpoint |
+| Token auth, filesystem jail | `src/common/security` | Partial | In-memory token set checked in the DFP/1 handshake; no TLS |
+| REST router | `apps/api` | Partial | In-process routing of `/health` and `/api/v1/status` with bearer auth; no HTTP listener yet |
+| Data-plane server | `src/server`, `apps/server` | Implemented (manifest only) | Bounded sessions, handshake with token auth, manifest serving from SQLite, timeouts, graceful SIGINT/SIGTERM; `DataPlaneServerIntegrationTest`. No file bytes served yet (Phase 04) |
+| CLI `publish` | `apps/client` | Implemented | Scans; with `--db` records the collection and an immutable manifest version (`--collection` adds a new version) for `dibyt-server` |
+| CLI `fetch` | `apps/client` | Partial | Local directory copy only (`--path`, `--dest`); no remote fetch |
+| CLI `status` | `apps/client` | Stub | Always prints "idle" |
+| Web dashboard | `apps/dashboard` | Stub | Single page polling `127.0.0.1:9081`, which nothing serves; contract mirror is tested |
 | Dockerfile / compose / systemd | `Dockerfile`, `docker-compose.yml`, `deploy/` | Unverified | Updated to the server's real flags and env; image not built in this phase |
 | CI release job | `.github/workflows/ci.yml` | Broken (latent) | Copies `build/apps/...` paths; binaries are at `build/` |
 | Pause/resume/cancel, crash recovery | — | Not started | |

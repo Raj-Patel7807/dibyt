@@ -13,19 +13,22 @@
 
 | Component | Location | Responsibility | Never does |
 |---|---|---|---|
-| **Agent / CLI** (C++) | `apps/dibyt-cli`, `libs/*` | Scan and hash collections, build immutable manifests, serve authorized files (publisher), fetch, checkpoint, verify, and finalize (recipient), recover after crashes, emit events, execute authorized commands | Serve files outside a published manifest; act on unauthenticated commands |
-| **Serving host** (C++) | `apps/dibyt-server` | The agent's long-running serving mode. Runs on a publisher machine or an always-on self-hosted host (D-003) | Accept uploads from the cloud |
-| **Local store** | `libs/storage` (SQLite, Phase 02) | Agent-local collections, manifests, transfers, durable offsets, executed command IDs, event outbox | Get shared between machines |
-| **Data-plane protocol** | `libs/protocol`, `libs/networking` | Framed binary TCP: handshake, manifest, leases, chunks, checkpoint acks | Carry control-plane metadata beyond the transfer |
-| **Local API** (Phase 06) | `apps/dibyt-api` | Loopback HTTP/JSON for the local CLI and a local dashboard: status, transfers, controls | Bind to non-loopback interfaces by default; carry file bytes |
+| **Agent / CLI** (C++) | `apps/client`, `src/common` | Scan and hash collections, build immutable manifests, serve authorized files (publisher), fetch, checkpoint, verify, and finalize (recipient), recover after crashes, emit events, execute authorized commands | Serve files outside a published manifest; act on unauthenticated commands |
+| **Serving host** (C++) | `apps/server` | The agent's long-running serving mode. Runs on a publisher machine or an always-on self-hosted host (D-003) | Accept uploads from the cloud |
+| **Local store** | `src/common/storage` (SQLite, Phase 02) | Agent-local collections, manifests, transfers, durable offsets, executed command IDs, event outbox | Get shared between machines |
+| **Data-plane protocol** | `src/common/protocol`, `src/common/networking` | Framed binary TCP: handshake, manifest, leases, chunks, checkpoint acks | Carry control-plane metadata beyond the transfer |
+| **Local API** (Phase 06) | `apps/api` | Loopback HTTP/JSON for the local CLI and a local dashboard: status, transfers, controls | Bind to non-loopback interfaces by default; carry file bytes |
 | **Cloud control plane** (Phase 07) | new service | Accounts, devices, collection and share metadata, transfer snapshots, command queue, activity | Store or proxy file bytes |
 | **Cloud database** (Phase 07) | PostgreSQL | Cloud metadata (D-007) | Hold file contents |
-| **Dashboard** (Phase 10) | `apps/dibyt-dashboard` (React) | Website for devices, collections, shares, transfers, history, and controls, with honest pending/acknowledged state | Talk to agents directly; claim a command is done before the agent acknowledges it |
+| **Dashboard** (Phase 10) | `apps/dashboard` (React) | Website for devices, collections, shares, transfers, history, and controls, with honest pending/acknowledged state | Talk to agents directly; claim a command is done before the agent acknowledges it |
 
-Library modules (`libs/`): `core` (types, errors, contracts), `manifest` (scan, path sanitization,
-SHA-256), `protocol` (frame codec), `networking` (sockets), `transfer` (staging, checkpoints, engine),
-`scheduler` (leases), `storage` (local state), `security` (auth, filesystem jail), `observability`
-(logging, metrics).
+Shared C++ code lives in one library, `src/common` (CMake target `dibyt_common`), grouped by folder:
+top level (types, errors, contracts, version, logging, configuration), `manifest/` (scan, path
+sanitization, SHA-256), `protocol/` (frame codec, typed payloads), `networking/` (sockets),
+`storage/` (SQLite state, fsync helpers), `security/` (token auth, filesystem jail) and `transfer/`
+(staging, checkpoints, task scheduler, engine, retry policy). `src/server` (`dibyt_server`) holds the
+data-plane server. The applications in `apps/` stay thin: `client` (`dibyt`), `server`
+(`dibyt-server`), `api` (`dibyt_api`) and `dashboard` (React).
 
 ## 2. Deployment modes
 

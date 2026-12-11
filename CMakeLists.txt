@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 
 project(Dibyt
     VERSION 0.1.0
-    DESCRIPTION "Client-server file transfer with chunked, resumable, verified downloads"
+    DESCRIPTION "Self-hosted, parallel, resumable and fault-tolerant file distribution system"
     LANGUAGES C CXX
 )
 
@@ -49,17 +49,23 @@ if(NOT MSVC)
     target_compile_options(dibyt_sqlite3 PRIVATE -w)
 endif()
 
-# Shared by client and server: protocol, TCP, manifest/hashing, SQLite state, logging.
+# Shared C++ functionality: contracts and types, protocol, networking, manifest,
+# storage, security, transfer engine, logging and configuration.
 add_library(dibyt_common STATIC
-    src/common/codec.cpp
     src/common/config.cpp
     src/common/contracts.cpp
-    src/common/database.cpp
-    src/common/file_sync.cpp
     src/common/logger.cpp
-    src/common/manifest.cpp
-    src/common/messages.cpp
-    src/common/tcp.cpp
+    src/common/manifest/manifest.cpp
+    src/common/networking/tcp.cpp
+    src/common/protocol/codec.cpp
+    src/common/protocol/messages.cpp
+    src/common/security/auth.cpp
+    src/common/storage/database.cpp
+    src/common/storage/file_sync.cpp
+    src/common/transfer/checkpoint.cpp
+    src/common/transfer/engine.cpp
+    src/common/transfer/scheduler.cpp
+    src/common/transfer/staging.cpp
 )
 target_include_directories(dibyt_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3)
@@ -68,30 +74,24 @@ if(WIN32)
 endif()
 dibyt_apply_warnings(dibyt_common)
 
-# Client: CLI, transfer engine, task scheduling, staging and checkpoints.
-add_library(dibyt_client STATIC
-    src/client/checkpoint.cpp
-    src/client/cli_parser.cpp
-    src/client/engine.cpp
-    src/client/scheduler.cpp
-    src/client/staging.cpp
-)
-target_link_libraries(dibyt_client PUBLIC dibyt_common)
-dibyt_apply_warnings(dibyt_client)
-
-add_executable(dibyt src/client/main.cpp)
-target_link_libraries(dibyt PRIVATE dibyt_client)
-dibyt_apply_warnings(dibyt)
-
-# Server: listener, sessions, authentication.
-add_library(dibyt_server STATIC
-    src/server/auth.cpp
-    src/server/server.cpp
-)
+# Data-plane server: listener, sessions, handshake, manifest serving.
+add_library(dibyt_server STATIC src/server/server.cpp)
 target_link_libraries(dibyt_server PUBLIC dibyt_common)
 dibyt_apply_warnings(dibyt_server)
 
-add_executable(dibyt-server src/server/main.cpp)
+# Management REST API (in-process router; no HTTP listener yet).
+add_library(dibyt_api STATIC apps/api/router.cpp)
+target_include_directories(dibyt_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/api)
+target_link_libraries(dibyt_api PUBLIC dibyt_common)
+dibyt_apply_warnings(dibyt_api)
+
+# CLI client: `dibyt`.
+add_executable(dibyt apps/client/main.cpp apps/client/cli_parser.cpp)
+target_link_libraries(dibyt PRIVATE dibyt_common)
+dibyt_apply_warnings(dibyt)
+
+# Server daemon: `dibyt-server`.
+add_executable(dibyt-server apps/server/main.cpp)
 target_link_libraries(dibyt-server PRIVATE dibyt_server)
 dibyt_apply_warnings(dibyt-server)
 
@@ -117,21 +117,25 @@ if(DIBYT_BUILD_TESTS)
     dibyt_add_test(test_tcp tests/common/test_tcp.cpp dibyt_common)
     dibyt_add_test(test_database tests/common/test_database.cpp dibyt_common)
     dibyt_add_test(test_observability tests/common/test_observability.cpp dibyt_common)
+    dibyt_add_test(test_security tests/common/test_security.cpp dibyt_common)
+    dibyt_add_test(test_staging tests/common/test_staging.cpp dibyt_common)
+    dibyt_add_test(test_checkpoint tests/common/test_checkpoint.cpp dibyt_common)
+    dibyt_add_test(test_scheduler tests/common/test_scheduler.cpp dibyt_common)
+    dibyt_add_test(test_restart_recovery tests/common/test_restart_recovery.cpp dibyt_common)
+    dibyt_add_test(test_engine tests/common/test_engine.cpp dibyt_common)
+    dibyt_add_test(test_recovery tests/common/test_recovery.cpp dibyt_common)
+    dibyt_add_test(test_fault_injection tests/common/test_fault_injection.cpp dibyt_common)
 
-    dibyt_add_test(test_cli_parser tests/client/test_cli_parser.cpp dibyt_client)
-    dibyt_add_test(test_staging tests/client/test_staging.cpp dibyt_client)
-    dibyt_add_test(test_checkpoint tests/client/test_checkpoint.cpp dibyt_client)
-    dibyt_add_test(test_scheduler tests/client/test_scheduler.cpp dibyt_client)
-    dibyt_add_test(test_restart_recovery tests/client/test_restart_recovery.cpp dibyt_client)
-    dibyt_add_test(test_engine tests/client/test_engine.cpp dibyt_client)
-    dibyt_add_test(test_recovery tests/client/test_recovery.cpp dibyt_client)
-    dibyt_add_test(test_fault_injection tests/client/test_fault_injection.cpp dibyt_client)
+    dibyt_add_test(test_cli_parser tests/client/test_cli_parser.cpp dibyt_common)
+    target_sources(test_cli_parser PRIVATE apps/client/cli_parser.cpp)
+    target_include_directories(test_cli_parser PRIVATE apps/client)
 
-    dibyt_add_test(test_security tests/server/test_security.cpp dibyt_server)
     dibyt_add_test(test_server tests/server/test_server.cpp dibyt_server)
     set_tests_properties(test_server PROPERTIES TIMEOUT 120)
 
+    dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)
+
     add_executable(benchmark_runner benchmarks/benchmark_runner.cpp)
-    target_link_libraries(benchmark_runner PRIVATE dibyt_client)
+    target_link_libraries(benchmark_runner PRIVATE dibyt_common)
     dibyt_apply_warnings(benchmark_runner)
 endif()

@@ -1,8 +1,8 @@
 # Dibyt Cross-Component Contracts — v1
 
 **Contract version:** 1. Machine-readable source: [`contracts/v1/contract.json`](../../contracts/v1/contract.json).
-**Implementations:** C++ `libs/core/include/dibyt/core/contracts.hpp`, TypeScript
-`apps/dibyt-dashboard/src/contracts.ts`. Contract tests (`ContractV1Test`, `contracts.test.ts`) fail if
+**Implementations:** C++ `src/common/contracts.hpp`, TypeScript
+`apps/dashboard/src/contracts.ts`. Contract tests (`ContractV1Test`, `contracts.test.ts`) fail if
 either drifts from the JSON.
 
 > **Implementation status:** Only the shared enums, state machines, IDs, error codes, and timestamp

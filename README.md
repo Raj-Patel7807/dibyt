@@ -33,6 +33,23 @@ file contents.
 | REST API, dashboard | Placeholders; no running HTTP service |
 | Cloud accounts, devices, share links, remote commands | Not started |
 
+## Repository layout
+
+```text
+apps/
+  client/      dibyt CLI (publish, fetch, status)
+  server/      dibyt-server daemon (DFP/1 data plane)
+  api/         management REST router (in-process; no HTTP listener yet)
+  dashboard/   React web dashboard
+src/
+  common/      shared C++ library: types, errors, contracts, logging, config
+    manifest/  networking/  protocol/  security/  storage/  transfer/
+  server/      data-plane server sessions and handshake
+contracts/v1/  shared contract (C++ and TypeScript are tested against it)
+tests/         common/, client/, server/, api/
+benchmarks/  deploy/  docs/  legacy/cn-project/ (original course project)
+```
+
 ## Build and test
 
 Prerequisites: a C++20 compiler (GCC 12+ or Clang 14+), CMake 3.22+, Ninja or Make. The first
@@ -48,10 +65,10 @@ ctest --test-dir build --output-on-failure
 Dashboard:
 
 ```bash
-npm --prefix apps/dibyt-dashboard ci
-npm --prefix apps/dibyt-dashboard run lint
-npm --prefix apps/dibyt-dashboard run test
-npm --prefix apps/dibyt-dashboard run build
+npm --prefix apps/dashboard ci
+npm --prefix apps/dashboard run lint
+npm --prefix apps/dashboard run test
+npm --prefix apps/dashboard run build
 ```
 
 ## CLI (current behavior)

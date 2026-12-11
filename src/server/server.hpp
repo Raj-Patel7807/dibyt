@@ -11,9 +11,9 @@
 #include <thread>
 
 #include "common/error.hpp"
-#include "common/tcp.hpp"
-#include "common/messages.hpp"
-#include "common/database.hpp"
+#include "common/networking/tcp.hpp"
+#include "common/protocol/messages.hpp"
+#include "common/storage/database.hpp"
 
 namespace dibyt::server {
 

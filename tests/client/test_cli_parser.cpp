@@ -2,7 +2,7 @@
 #include <iostream>
 #include <vector>
 #include <string>
-#include "client/cli_parser.hpp"
+#include "cli_parser.hpp"
 
 // Unit test suite for CLI argument parser, option validation, and exit codes
 int main() {

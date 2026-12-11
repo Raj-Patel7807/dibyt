@@ -2,7 +2,7 @@
 #include <iostream>
 #include <filesystem>
 #include <fstream>
-#include "common/manifest.hpp"
+#include "common/manifest/manifest.hpp"
 
 // Test suite for generic manifest model and deterministic scanning
 int main() {

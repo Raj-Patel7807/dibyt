@@ -5,7 +5,7 @@
 | Component | Version | License | Use |
 |---|---|---|---|
 | SQLite amalgamation | 3.55.0 | Public domain | Agent-local state store. Fetched by CMake from a pinned URL and verified by SHA3-256; not redistributed in this repository. |
-| Dashboard npm packages | see `apps/dibyt-dashboard/package.json` | MIT and compatible | Web dashboard build and tests |
+| Dashboard npm packages | see `apps/dashboard/package.json` | MIT and compatible | Web dashboard build and tests |
 
 ## Historical academic material
 

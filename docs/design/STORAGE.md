@@ -1,6 +1,6 @@
 # Local State Storage
 
-The agent keeps its local state in one SQLite database. Code: `libs/storage`. File contents are
+The agent keeps its local state in one SQLite database. Code: `src/common/storage`. File contents are
 never stored in SQLite. Only metadata, progress, and leases are.
 
 ## Location and permissions

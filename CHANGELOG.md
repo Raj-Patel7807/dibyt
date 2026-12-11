@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Data-plane server (`libs/server`, `dibyt-server`): DFP/1 handshake with token auth and version check, manifest serving from SQLite, heartbeat, bounded concurrent sessions, handshake/idle timeouts, strictly increasing request IDs, graceful shutdown on SIGINT/SIGTERM. Loopback by default; refuses to start without an access token.
+- Data-plane server (`src/server`, `dibyt-server`): DFP/1 handshake with token auth and version check, manifest serving from SQLite, heartbeat, bounded concurrent sessions, handshake/idle timeouts, strictly increasing request IDs, graceful shutdown on SIGINT/SIGTERM. Loopback by default; refuses to start without an access token.
 - Typed DFP/1 payloads (handshake, manifest, error) with strict decoders; stable numeric error codes including `unauthorized` and `rate_limited`.
 - `dibyt publish --db <file> [--collection <id>]` records collections and versioned manifests for the server.
 - Real SQLite persistence for collections, manifests, transfers, tasks, leases, and agent metadata: forward migrations, constraints, savepoint-capable transactions, online backup, integrity check (`docs/design/STORAGE.md`).
@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard ESLint no longer lints the `dist/` build output.
 
 ### Changed
+- Repository layout: the ten `libs/*` libraries are one shared C++ library, `src/common` (with `manifest/`, `networking/`, `protocol/`, `security/`, `storage/`, `transfer/` folders), plus `src/server`; applications live in `apps/client`, `apps/server`, `apps/api` and `apps/dashboard`; tests in `tests/{common,client,server,api}`; the course project moved to `legacy/cn-project`. No behavior change.
 - Documentation baseline: added `docs/ENDGAME-PLAN.md` (verified inventory, baseline build/test results, phased plan) and `docs/decision.md` (product direction, decision register, open decisions).
 - README and production readiness checklist now reflect verified behavior; earlier claims of SQLite persistence, networked transfer, a running server, and completed sprints were removed.
 

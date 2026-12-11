@@ -69,19 +69,19 @@ jobs:
         with:
           node-version: 20
           cache: 'npm'
-          cache-dependency-path: apps/dibyt-dashboard/package-lock.json
+          cache-dependency-path: apps/dashboard/package-lock.json
 
       - name: Install dependencies
-        run: npm --prefix apps/dibyt-dashboard ci
+        run: npm --prefix apps/dashboard ci
 
       - name: Lint
-        run: npm --prefix apps/dibyt-dashboard run lint
+        run: npm --prefix apps/dashboard run lint
 
       - name: Test
-        run: npm --prefix apps/dibyt-dashboard run test
+        run: npm --prefix apps/dashboard run test
 
       - name: Build
-        run: npm --prefix apps/dibyt-dashboard run build
+        run: npm --prefix apps/dashboard run build
 
   containers:
     name: Docker Builds
@@ -131,13 +131,13 @@ jobs:
             -DCMAKE_C_COMPILER=gcc-12 \
             -DCMAKE_CXX_COMPILER=g++-12 \
             -DDIBYT_BUILD_TESTS=OFF
-          cmake --build build --target dibyt-server dibyt-cli
+          cmake --build build --target dibyt-server dibyt
 
       - name: Package & checksum
         run: |
           mkdir -p release-dist/bin
-          cp build/apps/dibyt-server/dibyt-server release-dist/bin/
-          cp build/apps/dibyt-cli/dibyt release-dist/bin/
+          cp build/dibyt-server release-dist/bin/
+          cp build/dibyt release-dist/bin/
           cp LICENSE NOTICE README.md release-dist/
           ARCH=$(uname -m)
           TAG_NAME=${GITHUB_REF#refs/tags/}

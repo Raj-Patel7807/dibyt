@@ -12,11 +12,11 @@
 #include <thread>
 #include <vector>
 
-#include "common/tcp.hpp"
-#include "common/codec.hpp"
-#include "common/messages.hpp"
+#include "common/networking/tcp.hpp"
+#include "common/protocol/codec.hpp"
+#include "common/protocol/messages.hpp"
 #include "server/server.hpp"
-#include "common/database.hpp"
+#include "common/storage/database.hpp"
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;

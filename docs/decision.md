@@ -35,7 +35,7 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 
 | ID | Decision | Status | Notes |
 |---|---|---|---|
-| ADR-0001 | Modular monolith (C++ libs + thin apps) | Accepted | Matches current tree (`libs/*`, `apps/*`). |
+| ADR-0001 | Modular monolith (C++ libs + thin apps) | Accepted | Since the layout refactor: one shared library `src/common` (folders per area), `src/server`, and thin `apps/{client,server,api,dashboard}` (D-015). |
 | ADR-0002 | SQLite as local metadata/state store | Accepted, implemented (Phase 02) | See [design/STORAGE.md](design/STORAGE.md). |
 | ADR-0003 | Control plane (HTTP) / data plane (TCP) separation | Accepted | Extended by D-002 to cover the cloud control plane. |
 | ADR-0004 | Linux-first platform support | **Superseded in part** by D-004 | Recipients and publishers run the agent on their own machines. |
@@ -55,6 +55,7 @@ Dibyt is a local-first developer file-distribution product with an optional clou
 | D-012 | IDs are `<prefix>_<ULID>`; timestamps are RFC 3339 UTC with milliseconds | Accepted (Phase 01) | Time-ordered IDs give stable cursor pagination. IDs are never secrets. |
 | D-013 | SQLite amalgamation fetched by CMake from a pinned URL with SHA3-256 verification, not vendored | Accepted (Phase 02) | Keeps the repo small; offline builds use `FETCHCONTENT_SOURCE_DIR_SQLITE3`. |
 | D-014 | `synchronous=FULL` + WAL, fsync data before committing offsets | Accepted (Phase 02) | Costs a sync per checkpoint (every 1 MiB by default) in exchange for crash-safe progress. |
+| D-015 | Layout: ten `libs/*` CMake libraries merged into one `dibyt_common` (`src/common/<area>/`), plus `dibyt_server` and `dibyt_api`; apps renamed to `apps/{client,server,api,dashboard}`; headers beside sources | Accepted (layout refactor) | Fewer targets and include paths with no behavior change. All applications (CLI, server, API, dashboard) and all existing functionality are kept. |
 
 ## 3. Conflicts with earlier documents
 

@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "common/database.hpp"
+#include "common/storage/database.hpp"
 
 namespace fs = std::filesystem;
 using dibyt::core::ErrorCode;

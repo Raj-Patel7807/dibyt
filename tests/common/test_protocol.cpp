@@ -1,8 +1,8 @@
 #include <cassert>
 #include <iostream>
 #include <vector>
-#include "common/codec.hpp"
-#include "common/messages.hpp"
+#include "common/protocol/codec.hpp"
+#include "common/protocol/messages.hpp"
 
 int main() {
     std::cout << "[TEST] Running Protocol Frame Codec Tests...\n";
