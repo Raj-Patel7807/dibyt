@@ -1,0 +1,651 @@
+// API v1 handlers. Every query is scoped to the caller's account (and, for agent
+// routes, to the calling device), so an ID owned by someone else always reads as
+// "not found". Bodies are validated field by field; unknown fields are rejected, which
+// also keeps file contents and file lists out of the cloud.
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import type { Db, Queryable } from './db.ts';
+import { withTransaction } from './db.ts';
+import { ApiError, badRequest, conflict, notFound, Router } from './http.ts';
+import type { Context, Principal, Reply } from './http.ts';
+import { isId, newId } from './ids.ts';
+import type { IdKind } from './ids.ts';
+import { DUMMY_PASSWORD_HASH, hashPassword, newToken, tokenHash, verifyPassword } from './secrets.ts';
+
+const ACCESS_TTL_MS = 15 * 60 * 1000;
+const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ONLINE_WINDOW_MS = 90 * 1000;
+const CONTRACT_VERSION = 1;
+
+const TRANSFER_STATES = ['queued', 'connecting', 'transferring', 'verifying', 'paused', 'completed', 'failed',
+                         'canceled'] as const;
+const TRANSFER_TRANSITIONS: Record<string, readonly string[]> = {
+  queued: ['connecting', 'paused', 'canceled'],
+  connecting: ['transferring', 'paused', 'failed', 'canceled'],
+  transferring: ['connecting', 'verifying', 'paused', 'failed', 'canceled'],
+  verifying: ['completed', 'failed', 'canceled'],
+  paused: ['queued', 'canceled'],
+  failed: ['queued', 'canceled'],
+  completed: [],
+  canceled: [],
+};
+const EVENT_TYPES = ['device.online', 'device.offline', 'collection.published', 'collection.unpublished',
+                     'transfer.created', 'transfer.state_changed', 'transfer.progress', 'command.state_changed'];
+
+// ---------- validation ----------
+
+function only(body: Record<string, unknown>, allowed: string[]): void {
+  for (const key of Object.keys(body)) {
+    if (!allowed.includes(key)) throw badRequest(`unknown field '${key}'`);
+  }
+}
+
+function text(body: Record<string, unknown>, key: string, min: number, max: number): string {
+  const v = body[key];
+  if (typeof v !== 'string' || v.length < min || v.length > max || /[\u0000-\u001f]/.test(v)) {
+    throw badRequest(`${key} must be text of ${min}-${max} characters`);
+  }
+  return v;
+}
+
+function optionalText(body: Record<string, unknown>, key: string, max: number): string | null {
+  return body[key] === undefined || body[key] === null ? null : text(body, key, 1, max);
+}
+
+function int(body: Record<string, unknown>, key: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  const v = body[key];
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) {
+    throw badRequest(`${key} must be an integer between ${min} and ${max}`);
+  }
+  return v;
+}
+
+function id(kind: IdKind, value: unknown, what: string): string {
+  if (!isId(kind, value)) throw badRequest(`${what} is not a valid ${kind} id`);
+  return value;
+}
+
+function object(body: Record<string, unknown>, key: string): Record<string, unknown> {
+  const v = body[key];
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw badRequest(`${key} must be an object`);
+  return v as Record<string, unknown>;
+}
+
+function timestamp(body: Record<string, unknown>, key: string): Date {
+  const v = body[key];
+  const d = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(v) ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) throw badRequest(`${key} must be an RFC 3339 UTC timestamp`);
+  return d;
+}
+
+function normaliseEmail(value: string): string {
+  const email = value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw badRequest('email is not valid');
+  return email;
+}
+
+function account(ctx: Context): Extract<Principal, { kind: 'account' }> {
+  if (ctx.principal?.kind !== 'account') throw new ApiError(401, 'unauthorized', 'account token required');
+  return ctx.principal;
+}
+
+function device(ctx: Context): Extract<Principal, { kind: 'device' }> {
+  if (ctx.principal?.kind !== 'device') throw new ApiError(401, 'unauthorized', 'device credential required');
+  return ctx.principal;
+}
+
+// ---------- pagination (newest first, cursor = last ID seen) ----------
+
+function page(ctx: Context, kind: IdKind): { limit: number; cursor: string | null } {
+  const limitText = ctx.query.get('limit');
+  const limit = limitText === null ? 50 : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be between 1 and 200');
+  const cursor = ctx.query.get('cursor');
+  if (cursor !== null && !isId(kind, cursor)) throw badRequest('cursor is not valid');
+  return { limit, cursor };
+}
+
+async function listPage(db: Queryable, sql: string, args: unknown[], p: { limit: number; cursor: string | null },
+                        map: (row: Record<string, unknown>) => unknown): Promise<Reply> {
+  // sql must select from a table aliased "t", already filtered, without ORDER/LIMIT.
+  const n = args.length;
+  const { rows } = await db.query(
+    `${sql} AND ($${n + 1}::text IS NULL OR t.id < $${n + 1}) ORDER BY t.id DESC LIMIT $${n + 2}`,
+    [...args, p.cursor, p.limit + 1]);
+  const more = rows.length > p.limit;
+  const items = rows.slice(0, p.limit);
+  return { status: 200, body: { items: items.map(map), next_cursor: more ? items[items.length - 1].id : null } };
+}
+
+// ---------- serialisers (contract v1 resource schemas) ----------
+
+const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
+const num = (v: unknown) => Number(v);
+
+function deviceJson(r: Record<string, unknown>) {
+  const lastSeen = r.last_seen_at instanceof Date ? r.last_seen_at : null;
+  return {
+    id: r.id, account_id: r.account_id, name: r.name, platform: r.platform, agent_version: r.agent_version,
+    contract_version: r.contract_version, last_seen_at: iso(lastSeen), data_endpoint: r.data_endpoint ?? null,
+    online: lastSeen !== null && r.revoked_at === null && Date.now() - lastSeen.getTime() <= ONLINE_WINDOW_MS,
+    created_at: iso(r.created_at), revoked_at: iso(r.revoked_at),
+  };
+}
+
+function collectionJson(r: Record<string, unknown>) {
+  return {
+    id: r.id, name: r.name, publisher_device_id: r.publisher_device_id, current_manifest_id: r.current_manifest_id,
+    file_count: num(r.file_count), total_bytes: num(r.total_bytes), published_at: iso(r.published_at),
+    updated_at: iso(r.updated_at), unpublished_at: iso(r.unpublished_at),
+  };
+}
+
+function shareJson(r: Record<string, unknown>) {
+  return {
+    id: r.id, collection_id: r.collection_id, created_by: r.account_id, created_at: iso(r.created_at),
+    expires_at: iso(r.expires_at), max_downloads: r.max_downloads ?? null, download_count: r.download_count,
+    revoked_at: iso(r.revoked_at),
+  };
+}
+
+function transferJson(r: Record<string, unknown>) {
+  return {
+    id: r.id, collection_id: r.collection_id, manifest_id: r.manifest_id, source_device_id: r.source_device_id,
+    destination_device_id: r.destination_device_id, share_id: r.share_id, state: r.state,
+    bytes_total: num(r.bytes_total), bytes_verified: num(r.bytes_verified), files_total: num(r.files_total),
+    files_verified: num(r.files_verified), created_at: iso(r.created_at), updated_at: iso(r.updated_at),
+    reported_at: iso(r.reported_at), error: r.error_code ? { code: r.error_code } : null,
+  };
+}
+
+function eventJson(r: Record<string, unknown>) {
+  return {
+    id: r.id, type: r.type, device_id: r.device_id, sequence: num(r.sequence), occurred_at: iso(r.occurred_at),
+    transfer_id: r.transfer_id, command_id: r.command_id, collection_id: r.collection_id, data: r.data,
+  };
+}
+
+async function audit(db: Queryable, ctx: Context, action: string, targetId: string | null,
+                     accountId: string | null = ctx.principal?.accountId ?? null): Promise<void> {
+  const deviceId = ctx.principal?.kind === 'device' ? ctx.principal.deviceId : null;
+  await db.query('INSERT INTO audit_log (account_id, device_id, action, target_id, ip) VALUES ($1, $2, $3, $4, $5)',
+                 [accountId, deviceId, action, targetId, ctx.ip]);
+}
+
+// ---------- auth ----------
+
+async function issueSession(db: Queryable, accountId: string, sessionId: string | null) {
+  const access = newToken('dat');
+  const refresh = newToken('drt');
+  const accessExpires = new Date(Date.now() + ACCESS_TTL_MS);
+  const refreshExpires = new Date(Date.now() + REFRESH_TTL_MS);
+  if (sessionId === null) {
+    sessionId = `ses_${randomUUID()}`;
+    await db.query(
+      `INSERT INTO sessions (id, account_id, access_hash, access_expires_at, refresh_hash, refresh_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [sessionId, accountId, tokenHash(access), accessExpires, tokenHash(refresh), refreshExpires]);
+  } else {
+    await db.query(
+      `UPDATE sessions SET access_hash = $2, access_expires_at = $3, refresh_hash = $4, refresh_expires_at = $5
+       WHERE id = $1`,
+      [sessionId, tokenHash(access), accessExpires, tokenHash(refresh), refreshExpires]);
+  }
+  return { access_token: access, access_expires_at: accessExpires.toISOString(), refresh_token: refresh,
+           refresh_expires_at: refreshExpires.toISOString(), token_type: 'Bearer' };
+}
+
+async function register(ctx: Context): Promise<Reply> {
+  only(ctx.body, ['email', 'password']);
+  const email = normaliseEmail(text(ctx.body, 'email', 3, 254));
+  const password = text(ctx.body, 'password', 12, 256);
+  const accountId = newId('account');
+  const hash = await hashPassword(password);
+  try {
+    await ctx.db.query('INSERT INTO accounts (id, email, password_hash) VALUES ($1, $2, $3)', [accountId, email, hash]);
+  } catch (err) {
+    if ((err as { code?: string }).code === '23505') throw conflict('an account with this email already exists');
+    throw err;
+  }
+  await audit(ctx.db, ctx, 'account.registered', accountId, accountId);
+  return { status: 201, body: { account: { id: accountId, email } } };
+}
+
+async function login(ctx: Context): Promise<Reply> {
+  only(ctx.body, ['email', 'password']);
+  const email = normaliseEmail(text(ctx.body, 'email', 3, 254));
+  const password = text(ctx.body, 'password', 1, 256);
+  const { rows } = await ctx.db.query('SELECT id, password_hash FROM accounts WHERE email = $1 AND disabled_at IS NULL',
+                                      [email]);
+  const ok = await verifyPassword(password, rows[0]?.password_hash ?? DUMMY_PASSWORD_HASH);
+  if (!ok || rows.length === 0) {
+    await audit(ctx.db, ctx, 'auth.login_failed', null, rows[0]?.id ?? null);
+    throw new ApiError(401, 'unauthorized', 'wrong email or password');
+  }
+  const tokens = await issueSession(ctx.db, rows[0].id, null);
+  await audit(ctx.db, ctx, 'auth.login', null, rows[0].id);
+  return { status: 200, body: tokens };
+}
+
+async function refresh(ctx: Context): Promise<Reply> {
+  only(ctx.body, ['refresh_token']);
+  const token = text(ctx.body, 'refresh_token', 10, 200);
+  const hash = tokenHash(token);
+  // The revocation must be committed before we answer 401, so it is not done
+  // inside the transaction below (an error there rolls everything back).
+  const revoked = await withTransaction(ctx.db, async (client) => {
+    const reused = await client.query('SELECT session_id FROM used_refresh_tokens WHERE refresh_hash = $1', [hash]);
+    if (reused.rows.length === 0) return false;
+    // A rotated-away token came back: someone else has a copy. End the session.
+    await client.query('UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL',
+                       [reused.rows[0].session_id]);
+    await audit(client, ctx, 'auth.refresh_reuse_detected', reused.rows[0].session_id, null);
+    return true;
+  });
+  if (revoked) throw new ApiError(401, 'unauthorized', 'refresh token already used; session revoked');
+  return withTransaction(ctx.db, async (client) => {
+    const { rows } = await client.query(
+      `SELECT s.id, s.account_id FROM sessions s JOIN accounts a ON a.id = s.account_id
+       WHERE s.refresh_hash = $1 AND s.revoked_at IS NULL AND s.refresh_expires_at > now() AND a.disabled_at IS NULL
+       FOR UPDATE OF s`,
+      [hash]);
+    if (rows.length === 0) throw new ApiError(401, 'unauthorized', 'invalid or expired refresh token');
+    await client.query('INSERT INTO used_refresh_tokens (refresh_hash, session_id) VALUES ($1, $2)', [hash, rows[0].id]);
+    return { status: 200, body: await issueSession(client, rows[0].account_id, rows[0].id) };
+  });
+}
+
+async function logout(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  await ctx.db.query('UPDATE sessions SET revoked_at = now() WHERE id = $1', [p.sessionId]);
+  await audit(ctx.db, ctx, 'auth.logout', p.sessionId);
+  return { status: 204, body: null };
+}
+
+async function me(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const { rows } = await ctx.db.query('SELECT id, email, created_at FROM accounts WHERE id = $1', [p.accountId]);
+  return { status: 200, body: { id: rows[0].id, email: rows[0].email, created_at: iso(rows[0].created_at) } };
+}
+
+// ---------- devices ----------
+
+async function ownedDevice(db: Queryable, accountId: string, deviceId: string): Promise<Record<string, unknown>> {
+  const { rows } = await db.query('SELECT * FROM devices WHERE id = $1 AND account_id = $2', [deviceId, accountId]);
+  if (rows.length === 0) throw notFound('device');
+  return rows[0];
+}
+
+async function registerDevice(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  only(ctx.body, ['name', 'platform', 'agent_version']);
+  const name = text(ctx.body, 'name', 1, 100);
+  const platform = text(ctx.body, 'platform', 1, 16);
+  if (!['linux', 'windows', 'macos', 'other'].includes(platform)) throw badRequest('platform must be linux, windows, macos or other');
+  const agentVersion = text(ctx.body, 'agent_version', 1, 32);
+  const deviceId = newId('device');
+  const credential = newToken('ddc');
+  const row = await withTransaction(ctx.db, async (client) => {
+    const { rows } = await client.query(
+      `INSERT INTO devices (id, account_id, name, platform, agent_version, contract_version)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+      [deviceId, p.accountId, name, platform, agentVersion, CONTRACT_VERSION]);
+    await client.query('INSERT INTO device_credentials (device_id, secret_hash) VALUES ($1, $2)',
+                       [deviceId, tokenHash(credential)]);
+    await audit(client, ctx, 'device.registered', deviceId);
+    return rows[0];
+  });
+  // The credential is shown once; only its hash is stored.
+  return { status: 201, body: { device: deviceJson(row), credential } };
+}
+
+async function listDevices(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return listPage(ctx.db, 'SELECT t.* FROM devices t WHERE t.account_id = $1', [p.accountId], page(ctx, 'device'),
+                  deviceJson);
+}
+
+async function getDevice(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return { status: 200, body: deviceJson(await ownedDevice(ctx.db, p.accountId, id('device', ctx.params[0], 'device id'))) };
+}
+
+async function rotateCredential(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const deviceId = id('device', ctx.params[0], 'device id');
+  const credential = newToken('ddc');
+  await withTransaction(ctx.db, async (client) => {
+    const d = await ownedDevice(client, p.accountId, deviceId);
+    if (d.revoked_at !== null) throw conflict('device is revoked');
+    await client.query('UPDATE device_credentials SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL',
+                       [deviceId]);
+    await client.query('INSERT INTO device_credentials (device_id, secret_hash) VALUES ($1, $2)',
+                       [deviceId, tokenHash(credential)]);
+    await audit(client, ctx, 'device.credential_rotated', deviceId);
+  });
+  return { status: 200, body: { device_id: deviceId, credential } };
+}
+
+async function revokeDevice(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const deviceId = id('device', ctx.params[0], 'device id');
+  const row = await withTransaction(ctx.db, async (client) => {
+    await ownedDevice(client, p.accountId, deviceId);
+    const { rows } = await client.query(
+      'UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 RETURNING *', [deviceId]);
+    await client.query('UPDATE device_credentials SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL',
+                       [deviceId]);
+    await audit(client, ctx, 'device.revoked', deviceId);
+    return rows[0];
+  });
+  return { status: 200, body: deviceJson(row) };
+}
+
+// ---------- agent (device credential) ----------
+
+async function heartbeat(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['agent_version', 'data_endpoint']);
+  const version = optionalText(ctx.body, 'agent_version', 32);
+  const endpoint = optionalText(ctx.body, 'data_endpoint', 255);
+  if (endpoint !== null && !/^[A-Za-z0-9.\-:[\]]+:\d{1,5}$/.test(endpoint)) throw badRequest('data_endpoint must be host:port');
+  const { rows } = await ctx.db.query(
+    `UPDATE devices SET last_seen_at = now(), agent_version = COALESCE($2, agent_version),
+       data_endpoint = COALESCE($3, data_endpoint) WHERE id = $1 RETURNING *`,
+    [d.deviceId, version, endpoint]);
+  return { status: 200, body: { device: deviceJson(rows[0]), server_time: new Date().toISOString() } };
+}
+
+// Registers a collection published on this device, or records a new manifest version.
+async function registerCollection(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['id', 'name', 'manifest']);
+  const collectionId = id('collection', ctx.body.id, 'id');
+  const name = text(ctx.body, 'name', 1, 128);
+  const manifest = object(ctx.body, 'manifest');
+  only(manifest, ['id', 'version', 'file_count', 'total_bytes']);
+  const manifestId = id('manifest', manifest.id, 'manifest.id');
+  const version = int(manifest, 'version', 1, 1_000_000);
+  const fileCount = int(manifest, 'file_count', 0);
+  const totalBytes = int(manifest, 'total_bytes', 0);
+
+  return withTransaction(ctx.db, async (client) => {
+    const existing = await client.query('SELECT * FROM collections WHERE id = $1 FOR UPDATE', [collectionId]);
+    let created = false;
+    if (existing.rows.length === 0) {
+      await client.query(
+        `INSERT INTO collections (id, account_id, publisher_device_id, name, file_count, total_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [collectionId, d.accountId, d.deviceId, name, fileCount, totalBytes]);
+      created = true;
+    } else if (existing.rows[0].publisher_device_id !== d.deviceId) {
+      // Another device (or account) owns this ID; do not reveal anything about it.
+      throw conflict('collection id is not available');
+    }
+    const prior = await client.query('SELECT id, version FROM manifests WHERE id = $1 OR (collection_id = $2 AND version = $3)',
+                                     [manifestId, collectionId, version]);
+    if (prior.rows.length > 0) {
+      const same = prior.rows.some((r) => r.id === manifestId && r.version === version);
+      if (!same) throw conflict('manifest id or version already used');
+    } else {
+      const latest = await client.query('SELECT max(version) AS v FROM manifests WHERE collection_id = $1', [collectionId]);
+      if (latest.rows[0].v !== null && version <= latest.rows[0].v) throw conflict('manifest version must increase');
+      await client.query(
+        'INSERT INTO manifests (id, collection_id, version, file_count, total_bytes) VALUES ($1, $2, $3, $4, $5)',
+        [manifestId, collectionId, version, fileCount, totalBytes]);
+      await client.query(
+        `UPDATE collections SET name = $2, current_manifest_id = $3, file_count = $4, total_bytes = $5,
+           updated_at = now(), unpublished_at = NULL WHERE id = $1`,
+        [collectionId, name, manifestId, fileCount, totalBytes]);
+    }
+    await audit(client, ctx, created ? 'collection.published' : 'collection.updated', collectionId);
+    const { rows } = await client.query('SELECT * FROM collections WHERE id = $1', [collectionId]);
+    return { status: created ? 201 : 200, body: collectionJson(rows[0]) };
+  });
+}
+
+async function unpublish(ctx: Context, where: string, args: unknown[]): Promise<Reply> {
+  const { rows } = await ctx.db.query(
+    `UPDATE collections SET unpublished_at = COALESCE(unpublished_at, now()), updated_at = now()
+     WHERE ${where} RETURNING *`, args);
+  if (rows.length === 0) throw notFound('collection');
+  await ctx.db.query('UPDATE shares SET revoked_at = now() WHERE collection_id = $1 AND revoked_at IS NULL', [rows[0].id]);
+  await audit(ctx.db, ctx, 'collection.unpublished', rows[0].id);
+  return { status: 200, body: collectionJson(rows[0]) };
+}
+
+async function agentUnpublish(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  return unpublish(ctx, 'id = $1 AND publisher_device_id = $2', [id('collection', ctx.params[0], 'collection id'), d.deviceId]);
+}
+
+async function reportTransfer(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['id', 'collection_id', 'manifest_id', 'source_device_id', 'share_id', 'state', 'bytes_total',
+                  'bytes_verified', 'files_total', 'files_verified', 'error_code']);
+  const transferId = id('transfer', ctx.body.id, 'id');
+  const state = text(ctx.body, 'state', 1, 16);
+  if (!(TRANSFER_STATES as readonly string[]).includes(state)) throw badRequest('state is not a transfer state');
+  const values = {
+    collection: id('collection', ctx.body.collection_id, 'collection_id'),
+    manifest: id('manifest', ctx.body.manifest_id, 'manifest_id'),
+    source: ctx.body.source_device_id == null ? null : id('device', ctx.body.source_device_id, 'source_device_id'),
+    share: ctx.body.share_id == null ? null : id('share', ctx.body.share_id, 'share_id'),
+    bytesTotal: int(ctx.body, 'bytes_total', 0),
+    bytesVerified: int(ctx.body, 'bytes_verified', 0),
+    filesTotal: int(ctx.body, 'files_total', 0),
+    filesVerified: int(ctx.body, 'files_verified', 0),
+    error: optionalText(ctx.body, 'error_code', 32),
+  };
+  if (values.bytesVerified > values.bytesTotal || values.filesVerified > values.filesTotal) {
+    throw badRequest('verified counts cannot exceed totals');
+  }
+  return withTransaction(ctx.db, async (client) => {
+    const { rows } = await client.query('SELECT * FROM transfers WHERE id = $1 FOR UPDATE', [transferId]);
+    if (rows.length === 0) {
+      const created = await client.query(
+        `INSERT INTO transfers (id, account_id, collection_id, manifest_id, source_device_id, destination_device_id,
+           share_id, state, bytes_total, bytes_verified, files_total, files_verified, error_code)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+        [transferId, d.accountId, values.collection, values.manifest, values.source, d.deviceId, values.share, state,
+         values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error]);
+      return { status: 201, body: transferJson(created.rows[0]) };
+    }
+    const row = rows[0];
+    if (row.destination_device_id !== d.deviceId) throw conflict('transfer id is not available');
+    if (row.state !== state && !TRANSFER_TRANSITIONS[row.state].includes(state)) {
+      throw conflict(`transfer cannot go from ${row.state} to ${state}`);
+    }
+    const updated = await client.query(
+      `UPDATE transfers SET state = $2, bytes_total = $3, bytes_verified = $4, files_total = $5, files_verified = $6,
+         error_code = $7, updated_at = CASE WHEN state <> $2 THEN now() ELSE updated_at END, reported_at = now()
+       WHERE id = $1 RETURNING *`,
+      [transferId, state, values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error]);
+    return { status: 200, body: transferJson(updated.rows[0]) };
+  });
+}
+
+async function postEvents(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['events']);
+  const events = ctx.body.events;
+  if (!Array.isArray(events) || events.length === 0 || events.length > 100) throw badRequest('events must hold 1-100 items');
+  let accepted = 0;
+  let duplicates = 0;
+  await withTransaction(ctx.db, async (client: pg.PoolClient) => {
+    for (const raw of events) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw badRequest('each event must be an object');
+      const e = raw as Record<string, unknown>;
+      only(e, ['id', 'type', 'sequence', 'occurred_at', 'transfer_id', 'command_id', 'collection_id', 'data']);
+      const eventId = id('event', e.id, 'event id');
+      const type = text(e, 'type', 1, 32);
+      if (!EVENT_TYPES.includes(type)) throw badRequest(`unknown event type '${type}'`);
+      const data = e.data === undefined ? {} : object(e, 'data');
+      const result = await client.query(
+        `INSERT INTO events (id, account_id, device_id, sequence, type, occurred_at, transfer_id, command_id,
+           collection_id, data) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
+        [eventId, d.accountId, d.deviceId, int(e, 'sequence', 1), type, timestamp(e, 'occurred_at'),
+         e.transfer_id == null ? null : id('transfer', e.transfer_id, 'transfer_id'),
+         e.command_id == null ? null : id('command', e.command_id, 'command_id'),
+         e.collection_id == null ? null : id('collection', e.collection_id, 'collection_id'),
+         JSON.stringify(data)]);
+      if (result.rowCount === 1) accepted += 1;
+      else duplicates += 1;
+    }
+  });
+  return { status: 200, body: { accepted, duplicates } };
+}
+
+// ---------- account views ----------
+
+async function listCollections(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return listPage(ctx.db, 'SELECT t.* FROM collections t WHERE t.account_id = $1', [p.accountId],
+                  page(ctx, 'collection'), collectionJson);
+}
+
+async function getCollection(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const collectionId = id('collection', ctx.params[0], 'collection id');
+  const { rows } = await ctx.db.query('SELECT * FROM collections WHERE id = $1 AND account_id = $2',
+                                      [collectionId, p.accountId]);
+  if (rows.length === 0) throw notFound('collection');
+  const manifests = await ctx.db.query(
+    'SELECT * FROM manifests WHERE collection_id = $1 ORDER BY version DESC LIMIT 50', [collectionId]);
+  return {
+    status: 200,
+    body: {
+      ...collectionJson(rows[0]),
+      manifests: manifests.rows.map((m) => ({ id: m.id, collection_id: m.collection_id, version: m.version,
+                                              created_at: iso(m.created_at), file_count: num(m.file_count),
+                                              total_bytes: num(m.total_bytes) })),
+    },
+  };
+}
+
+async function accountUnpublish(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return unpublish(ctx, 'id = $1 AND account_id = $2', [id('collection', ctx.params[0], 'collection id'), p.accountId]);
+}
+
+async function createShare(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const collectionId = id('collection', ctx.params[0], 'collection id');
+  only(ctx.body, ['expires_at', 'max_downloads']);
+  const expires = ctx.body.expires_at == null ? null : timestamp(ctx.body, 'expires_at');
+  if (expires !== null && expires.getTime() <= Date.now()) throw badRequest('expires_at must be in the future');
+  const maxDownloads = ctx.body.max_downloads == null ? null : int(ctx.body, 'max_downloads', 1, 1_000_000);
+  const { rows } = await ctx.db.query('SELECT unpublished_at FROM collections WHERE id = $1 AND account_id = $2',
+                                      [collectionId, p.accountId]);
+  if (rows.length === 0) throw notFound('collection');
+  if (rows[0].unpublished_at !== null) throw conflict('collection is unpublished');
+  const shareId = newId('share');
+  const token = newToken('dsh');
+  const created = await ctx.db.query(
+    `INSERT INTO shares (id, collection_id, account_id, token_hash, expires_at, max_downloads)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [shareId, collectionId, p.accountId, tokenHash(token), expires, maxDownloads]);
+  await audit(ctx.db, ctx, 'share.created', shareId);
+  // The link token is shown once; only its hash is stored.
+  return { status: 201, body: { share: shareJson(created.rows[0]), token } };
+}
+
+async function listShares(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return listPage(ctx.db, 'SELECT t.* FROM shares t WHERE t.account_id = $1', [p.accountId], page(ctx, 'share'), shareJson);
+}
+
+async function getShare(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const { rows } = await ctx.db.query('SELECT * FROM shares WHERE id = $1 AND account_id = $2',
+                                      [id('share', ctx.params[0], 'share id'), p.accountId]);
+  if (rows.length === 0) throw notFound('share');
+  return { status: 200, body: shareJson(rows[0]) };
+}
+
+async function revokeShare(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const shareId = id('share', ctx.params[0], 'share id');
+  const { rows } = await ctx.db.query(
+    'UPDATE shares SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 AND account_id = $2 RETURNING *',
+    [shareId, p.accountId]);
+  if (rows.length === 0) throw notFound('share');
+  await audit(ctx.db, ctx, 'share.revoked', shareId);
+  return { status: 200, body: shareJson(rows[0]) };
+}
+
+async function listTransfers(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  return listPage(ctx.db, 'SELECT t.* FROM transfers t WHERE t.account_id = $1', [p.accountId],
+                  page(ctx, 'transfer'), transferJson);
+}
+
+async function getTransfer(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const { rows } = await ctx.db.query('SELECT * FROM transfers WHERE id = $1 AND account_id = $2',
+                                      [id('transfer', ctx.params[0], 'transfer id'), p.accountId]);
+  if (rows.length === 0) throw notFound('transfer');
+  return { status: 200, body: transferJson(rows[0]) };
+}
+
+async function listEvents(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const deviceFilter = ctx.query.get('device_id');
+  if (deviceFilter !== null) id('device', deviceFilter, 'device_id');
+  return listPage(ctx.db, 'SELECT t.* FROM events t WHERE t.account_id = $1 AND ($2::text IS NULL OR t.device_id = $2)',
+                  [p.accountId, deviceFilter], page(ctx, 'event'), eventJson);
+}
+
+async function listAudit(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const limitText = ctx.query.get('limit');
+  const limit = limitText === null ? 50 : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be between 1 and 200');
+  const { rows } = await ctx.db.query(
+    'SELECT action, target_id, device_id, created_at FROM audit_log WHERE account_id = $1 ORDER BY id DESC LIMIT $2',
+    [p.accountId, limit]);
+  return {
+    status: 200,
+    body: { items: rows.map((r) => ({ action: r.action, target_id: r.target_id, device_id: r.device_id,
+                                      created_at: iso(r.created_at) })) },
+  };
+}
+
+export function buildRouter(): Router {
+  const r = new Router();
+  const v1 = '/api/v1';
+  r.add('GET', '/health', 'none', async () => ({ status: 200, body: { status: 'ok' } }));
+
+  r.add('POST', `${v1}/auth/register`, 'none', register, { limit: 'auth' });
+  r.add('POST', `${v1}/auth/login`, 'none', login, { limit: 'auth' });
+  r.add('POST', `${v1}/auth/refresh`, 'none', refresh, { limit: 'auth' });
+  r.add('POST', `${v1}/auth/logout`, 'account', logout);
+  r.add('GET', `${v1}/me`, 'account', me);
+
+  r.add('POST', `${v1}/devices`, 'account', registerDevice, { idempotent: true });
+  r.add('GET', `${v1}/devices`, 'account', listDevices);
+  r.add('GET', `${v1}/devices/:id`, 'account', getDevice);
+  r.add('POST', `${v1}/devices/:id/credentials`, 'account', rotateCredential, { idempotent: true });
+  r.add('POST', `${v1}/devices/:id/revoke`, 'account', revokeDevice);
+
+  r.add('POST', `${v1}/agent/heartbeat`, 'device', heartbeat);
+  r.add('POST', `${v1}/agent/collections`, 'device', registerCollection, { idempotent: true });
+  r.add('POST', `${v1}/agent/collections/:id/unpublish`, 'device', agentUnpublish);
+  r.add('POST', `${v1}/agent/transfers`, 'device', reportTransfer, { idempotent: true });
+  r.add('POST', `${v1}/agent/events`, 'device', postEvents);
+
+  r.add('GET', `${v1}/collections`, 'account', listCollections);
+  r.add('GET', `${v1}/collections/:id`, 'account', getCollection);
+  r.add('POST', `${v1}/collections/:id/unpublish`, 'account', accountUnpublish);
+  r.add('POST', `${v1}/collections/:id/shares`, 'account', createShare, { idempotent: true });
+  r.add('GET', `${v1}/shares`, 'account', listShares);
+  r.add('GET', `${v1}/shares/:id`, 'account', getShare);
+  r.add('POST', `${v1}/shares/:id/revoke`, 'account', revokeShare);
+  r.add('GET', `${v1}/transfers`, 'account', listTransfers);
+  r.add('GET', `${v1}/transfers/:id`, 'account', getTransfer);
+  r.add('GET', `${v1}/events`, 'account', listEvents);
+  r.add('GET', `${v1}/audit`, 'account', listAudit);
+  return r;
+}
+
+export type { Db };
