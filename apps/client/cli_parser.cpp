@@ -79,6 +79,8 @@ ExitCode parse_arguments(
             out_opts.collection_id = args[++i];
         } else if (arg == "--token-file" && i + 1 < args.size()) {
             out_opts.token_file = args[++i];
+        } else if (arg == "--transfer" && i + 1 < args.size()) {
+            out_opts.transfer_id = args[++i];
         } else if (arg == "--port" && i + 1 < args.size()) {
             uint32_t port = 0;
             if (!parse_number(args[++i], 1, 65535, port)) {
@@ -121,6 +123,11 @@ ExitCode parse_arguments(
         }
         if (out_opts.path.empty() == out_opts.collection_id.empty()) {
             out_error_msg = "'fetch' needs exactly one source: --collection <id> (remote) or --path <dir> (local)";
+            return ExitCode::kUsageError;
+        }
+    } else if (out_opts.command == "pause" || out_opts.command == "resume" || out_opts.command == "cancel") {
+        if (out_opts.transfer_id.empty() || out_opts.dest_dir.empty()) {
+            out_error_msg = "'" + out_opts.command + "' needs --transfer <trf_id> and --dest <directory>";
             return ExitCode::kUsageError;
         }
     } else if (out_opts.command == "status") {
@@ -167,11 +174,28 @@ void print_help(std::string_view subcommand) {
         return;
     }
 
+    if (subcommand == "pause" || subcommand == "resume" || subcommand == "cancel") {
+        std::cout << "Usage: dibyt pause  --transfer <trf_id> --dest <dir>\n"
+                  << "       dibyt resume --transfer <trf_id> --dest <dir> [--token-file <f>] [--workers <N>]\n"
+                  << "                    [--overwrite] [--json]\n"
+                  << "       dibyt cancel --transfer <trf_id> --dest <dir>\n\n"
+                  << "pause   Stop a transfer after its current chunk, keeping verified progress.\n"
+                  << "resume  Continue a paused, failed or interrupted transfer. Staged bytes are\n"
+                  << "        checked again; only missing or damaged parts are downloaded.\n"
+                  << "cancel  Stop a transfer and delete its partial files. Finished files stay.\n\n"
+                  << "The transfer ID is printed when 'dibyt fetch' starts. Repeating a command is safe.\n"
+                  << "Ctrl+C during fetch or resume pauses the transfer.\n";
+        return;
+    }
+
     std::cout << "Dibyt — " << core::kProductTagline << "\n\n"
               << "Usage: dibyt <command> [options]\n\n"
               << "Commands:\n"
               << "  publish          Scan and publish an immutable file collection manifest\n"
               << "  fetch            Download a collection from a dibyt-server (or copy a folder)\n"
+              << "  pause            Pause a running transfer (keeps verified progress)\n"
+              << "  resume           Continue a paused, failed or interrupted transfer\n"
+              << "  cancel           Stop a transfer and delete its partial files\n"
               << "  status           Inspect active transfers and daemon health\n"
               << "  help             Display help for a specific command\n\n"
               << "Global Options:\n"

@@ -148,6 +148,11 @@ if(DIBYT_BUILD_TESTS)
                          $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
         set_tests_properties(test_two_process_transfer PROPERTIES TIMEOUT 120)
 
+        # Receiver and sender killed mid-transfer, Ctrl+C pause, cancel, disk full.
+        add_test(NAME test_crash_resume
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/crash_resume.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_crash_resume PROPERTIES TIMEOUT 300)
     endif()
 
     dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)

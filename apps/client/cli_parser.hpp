@@ -14,6 +14,8 @@ enum class ExitCode : int {
     kNetworkFailure = 2,
     kIntegrityFailure = 3,
     kStorageError = 4,
+    kPaused = 5,        // fetch/resume stopped by a pause; continue with `dibyt resume`
+    kCanceled = 6,      // fetch/resume stopped by a cancel
     kInterrupted = 130
 };
 
@@ -27,7 +29,8 @@ struct CommandOptions {
     std::string dest_dir;
     std::string db_path;        // publish: SQLite state database to record the manifest in
     std::string collection_id;  // publish: collection to add a version to; fetch: collection to download
-    std::string token_file;     // fetch: file holding the access token (else DIBYT_ACCESS_TOKEN)
+    std::string token_file;     // fetch/resume: file holding the access token (else DIBYT_ACCESS_TOKEN)
+    std::string transfer_id;    // pause/resume/cancel: transfer to act on
     bool json{false};
     bool quiet{false};
     bool verbose{false};

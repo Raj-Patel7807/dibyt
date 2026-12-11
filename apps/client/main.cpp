@@ -1,6 +1,10 @@
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 #include "cli_parser.hpp"
 #include "common/config.hpp"
@@ -149,6 +153,100 @@ dibyt::cli::ExitCode exit_code_for(dibyt::core::ErrorCode err) {
     }
 }
 
+std::atomic<bool> g_interrupted{false};
+static_assert(std::atomic<bool>::is_always_lock_free, "signal handler needs a lock-free flag");
+
+extern "C" void on_interrupt(int /*signum*/) {
+    g_interrupted.store(true);
+}
+
+// Runs a transfer; Ctrl+C asks the engine to pause (checkpoint, then stop cleanly).
+template <typename Work>
+dibyt::core::ErrorCode run_pausable(dibyt::transfer::TransferEngine& engine, Work work) {
+    g_interrupted = false;
+    const auto previous = std::signal(SIGINT, on_interrupt);
+    std::atomic<bool> done{false};
+    std::thread watcher([&] {
+        while (!done.load()) {
+            if (g_interrupted.load()) {
+                engine.request_pause();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+    const auto err = work();
+    done = true;
+    watcher.join();
+    std::signal(SIGINT, previous);
+    return err;
+}
+
+std::filesystem::path state_db_path(const std::string& dest) {
+    return std::filesystem::path(dest) / ".dibyt-staging" / "meta.db";
+}
+
+// Prints the result of fetch/resume and returns the process exit code.
+int report_transfer(const dibyt::transfer::TransferEngine& engine, dibyt::core::ErrorCode err,
+                    const dibyt::manifest::Manifest& manifest, const dibyt::cli::CommandOptions& opts) {
+    using dibyt::transfer::TransferOutcome;
+    const std::string id = engine.last_transfer_id().value();
+    if (err != dibyt::core::ErrorCode::kOk) {
+        std::cerr << "Transfer failed: " << dibyt::core::error_code_to_string(err);
+        if (!engine.last_remote_error().empty()) {
+            std::cerr << " (" << engine.last_remote_error() << ")";
+        }
+        std::cerr << "\n";
+        if (!id.empty()) {
+            std::cerr << "Verified progress is kept. Retry with: dibyt resume --transfer " << id
+                      << " --dest " << opts.dest_dir << "\n";
+        }
+        return static_cast<int>(exit_code_for(err));
+    }
+
+    const auto outcome = engine.last_outcome();
+    const char* status = outcome == TransferOutcome::kPaused     ? "paused"
+                         : outcome == TransferOutcome::kCanceled ? "canceled"
+                                                                 : "completed";
+    if (opts.json) {
+        std::cout << "{\n"
+                  << "  \"status\": \"" << status << "\",\n"
+                  << "  \"transfer_id\": \"" << id << "\",\n"
+                  << "  \"files_transferred\": " << manifest.files.size() << ",\n"
+                  << "  \"bytes_transferred\": " << manifest.total_size_bytes << ",\n"
+                  << "  \"bytes_downloaded\": " << engine.bytes_transferred() << ",\n"
+                  << "  \"destination\": \"" << opts.dest_dir << "\"\n"
+                  << "}\n";
+    } else if (outcome == TransferOutcome::kCompleted) {
+        std::cout << "Transfer complete: " << manifest.files.size() << " files ("
+                  << manifest.total_size_bytes << " bytes) written to " << opts.dest_dir << "\n";
+    } else if (outcome == TransferOutcome::kPaused) {
+        std::cout << "Transfer " << id << " paused. Continue with: dibyt resume --transfer " << id
+                  << " --dest " << opts.dest_dir << "\n";
+    } else {
+        std::cout << "Transfer " << id << " canceled; partial files deleted.\n";
+    }
+    if (outcome == TransferOutcome::kPaused) {
+        return static_cast<int>(dibyt::cli::ExitCode::kPaused);
+    }
+    if (outcome == TransferOutcome::kCanceled) {
+        return static_cast<int>(dibyt::cli::ExitCode::kCanceled);
+    }
+    return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
+}
+
+dibyt::transfer::EngineConfig engine_config(const dibyt::cli::CommandOptions& opts) {
+    dibyt::transfer::EngineConfig config;
+    config.num_workers = opts.workers;
+    config.overwrite_policy = opts.overwrite ? dibyt::transfer::OverwritePolicy::kOverwrite
+                                             : dibyt::transfer::OverwritePolicy::kDisallow;
+    const std::string dest = opts.dest_dir;
+    config.on_started = [dest](const dibyt::core::SessionId& id) {
+        std::cerr << "Transfer " << id.value() << " started (pause: dibyt pause --transfer " << id.value()
+                  << " --dest " << dest << ")\n";
+    };
+    return config;
+}
+
 } // namespace
 
 // Thin CLI main dispatcher: parses arguments and delegates execution to library subsystems
@@ -254,21 +352,14 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        std::filesystem::path db_path = std::filesystem::path(opts.dest_dir) / ".dibyt-staging" / "meta.db";
         dibyt::storage::Database db;
-        if (auto db_err = db.open(db_path); db_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Cannot open state database " << db_path.string() << ": "
+        if (auto db_err = db.open(state_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Cannot open state database " << state_db_path(opts.dest_dir).string() << ": "
                       << dibyt::core::error_code_to_string(db_err) << "\n";
             return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
         }
 
-        dibyt::transfer::EngineConfig config;
-        config.num_workers = opts.workers;
-        config.overwrite_policy = opts.overwrite 
-            ? dibyt::transfer::OverwritePolicy::kOverwrite 
-            : dibyt::transfer::OverwritePolicy::kDisallow;
-
-        dibyt::transfer::TransferEngine engine(db, config);
+        dibyt::transfer::TransferEngine engine(db, engine_config(opts));
         dibyt::core::ErrorCode transfer_err;
         if (remote) {
             if (!dibyt::networking::init_network_subsystem()) {
@@ -279,36 +370,71 @@ int main(int argc, char* argv[]) {
             endpoint.host = opts.host;
             endpoint.port = opts.port;
             endpoint.token = token;
-            transfer_err = engine.execute_remote_transfer(endpoint, opts.collection_id, opts.dest_dir, manifest);
+            transfer_err = run_pausable(engine, [&] {
+                return engine.execute_remote_transfer(endpoint, opts.collection_id, opts.dest_dir, manifest);
+            });
             dibyt::networking::shutdown_network_subsystem();
         } else {
-            transfer_err = engine.execute_local_parallel_transfer(opts.path, opts.dest_dir, manifest);
+            transfer_err = run_pausable(engine, [&] {
+                return engine.execute_local_parallel_transfer(opts.path, opts.dest_dir, manifest);
+            });
         }
-
         db.close();
+        return report_transfer(engine, transfer_err, manifest, opts);
+    }
 
-        if (transfer_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Transfer failed: " << dibyt::core::error_code_to_string(transfer_err);
-            if (!engine.last_remote_error().empty()) {
-                std::cerr << " (" << engine.last_remote_error() << ")";
-            }
-            std::cerr << "\n";
-            return static_cast<int>(exit_code_for(transfer_err));
+    if (opts.command == "pause" || opts.command == "cancel" || opts.command == "resume") {
+        if (!std::filesystem::exists(state_db_path(opts.dest_dir))) {
+            std::cerr << "Error: no transfers are recorded in " << opts.dest_dir << "\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::storage::Database db;
+        if (auto db_err = db.open(state_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Cannot open state database: " << dibyt::core::error_code_to_string(db_err) << "\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
+        }
+        const dibyt::core::SessionId id(opts.transfer_id);
+
+        if (opts.command != "resume") {
+            std::string message;
+            const auto err = dibyt::transfer::TransferEngine::request_control(db, id, opts.dest_dir,
+                                                                             opts.command, message);
+            std::cout << "Transfer " << opts.transfer_id << ": " << message << "\n";
+            return err == dibyt::core::ErrorCode::kOk ? static_cast<int>(dibyt::cli::ExitCode::kSuccess)
+                                                      : static_cast<int>(dibyt::cli::ExitCode::kUsageError);
         }
 
-        if (opts.json) {
-            std::cout << "{\n"
-                      << "  \"status\": \"completed\",\n"
-                      << "  \"transfer_id\": \"" << engine.last_transfer_id().value() << "\",\n"
-                      << "  \"files_transferred\": " << manifest.files.size() << ",\n"
-                      << "  \"bytes_transferred\": " << manifest.total_size_bytes << ",\n"
-                      << "  \"destination\": \"" << opts.dest_dir << "\"\n"
-                      << "}\n";
-        } else {
-            std::cout << "Transfer complete: " << manifest.files.size() << " files ("
-                      << manifest.total_size_bytes << " bytes) written to " << opts.dest_dir << "\n";
+        dibyt::storage::TransferRecord record;
+        if (db.get_transfer(id, record) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: transfer " << opts.transfer_id << " not found in " << opts.dest_dir << "\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
         }
-        return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
+        std::string token;
+        std::string token_error;
+        const bool remote = !record.manifest_id.empty();
+        if (remote && !read_token(opts.token_file, token, token_error)) {
+            std::cerr << "Error: " << token_error << "\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+        }
+        if (remote && !dibyt::networking::init_network_subsystem()) {
+            std::cerr << "Error: cannot initialise networking\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kNetworkFailure);
+        }
+        dibyt::transfer::TransferEngine engine(db, engine_config(opts));
+        dibyt::manifest::Manifest manifest;
+        const auto err = run_pausable(engine, [&] {
+            return engine.resume_transfer(id, opts.dest_dir, token, manifest);
+        });
+        if (remote) {
+            dibyt::networking::shutdown_network_subsystem();
+        }
+        if (err == dibyt::core::ErrorCode::kConflict) {
+            std::cerr << "Cannot resume " << opts.transfer_id << ": it is completed, canceled, "
+                      << "or running in another process.\n";
+            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+        }
+        db.close();
+        return report_transfer(engine, err, manifest, opts);
     }
 
     if (opts.command == "status") {

@@ -78,6 +78,23 @@ int main() {
         assert(parse({"dibyt", "fetch", "--dest", "out"}, neither) == dibyt::cli::ExitCode::kUsageError);
         dibyt::cli::CommandOptions local;
         assert(parse({"dibyt", "fetch", "--path", "src", "--dest", "out"}, local) == dibyt::cli::ExitCode::kSuccess);
+
+        // 6. pause / resume / cancel need both --transfer and --dest
+        for (const char* command : {"pause", "resume", "cancel"}) {
+            dibyt::cli::CommandOptions ok;
+            assert(parse({"dibyt", command, "--transfer", "trf_X", "--dest", "out"}, ok) ==
+                   dibyt::cli::ExitCode::kSuccess);
+            assert(ok.command == command && ok.transfer_id == "trf_X" && ok.dest_dir == "out");
+            dibyt::cli::CommandOptions no_dest;
+            assert(parse({"dibyt", command, "--transfer", "trf_X"}, no_dest) == dibyt::cli::ExitCode::kUsageError);
+            dibyt::cli::CommandOptions no_id;
+            assert(parse({"dibyt", command, "--dest", "out"}, no_id) == dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::cli::CommandOptions resume_opts;
+        assert(parse({"dibyt", "resume", "--transfer", "trf_X", "--dest", "out", "--token-file", "tok", "--workers",
+                      "2"},
+                     resume_opts) == dibyt::cli::ExitCode::kSuccess);
+        assert(resume_opts.token_file == "tok" && resume_opts.workers == 2);
     }
 
     std::cout << "[SMOKE_TEST_PASSED] CLI parsing and validation logic verified successfully.\n";
