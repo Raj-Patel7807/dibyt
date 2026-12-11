@@ -91,6 +91,7 @@ core::ErrorCode decode_header(
         case MessageType::kLeaseTaskResp:
         case MessageType::kDataChunk:
         case MessageType::kCheckpointAck:
+        case MessageType::kChunkReq:
         case MessageType::kHeartbeat:
         case MessageType::kErrorAbort:
             break;

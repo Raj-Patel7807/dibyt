@@ -80,6 +80,16 @@ bool PayloadReader::str(std::string& out, size_t max_bytes) {
     return true;
 }
 
+bool PayloadReader::bytes(std::span<const uint8_t>& out, size_t max_bytes) {
+    uint32_t len = 0;
+    const uint8_t* p = nullptr;
+    if (!u32(len) || len > max_bytes || !take(len, p)) {
+        return false;
+    }
+    out = std::span<const uint8_t>(p, len);
+    return true;
+}
+
 // ---- Encoders ------------------------------------------------------------------
 
 std::vector<uint8_t> encode(const HandshakeRequest& msg) {
@@ -120,6 +130,22 @@ std::vector<uint8_t> encode(const ManifestResponse& msg) {
         w.u64(f.size_bytes);
         w.str(f.sha256);
     }
+    return w.take();
+}
+
+std::vector<uint8_t> encode(const ChunkRequest& msg) {
+    PayloadWriter w;
+    w.str(msg.manifest_id);
+    w.str(msg.relative_path);
+    w.u64(msg.offset);
+    w.u32(msg.length);
+    return w.take();
+}
+
+std::vector<uint8_t> encode(const DataChunk& msg) {
+    PayloadWriter w;
+    w.u64(msg.offset);
+    w.str(std::string_view(reinterpret_cast<const char*>(msg.data.data()), msg.data.size()));
     return w.take();
 }
 
@@ -169,6 +195,21 @@ ErrorCode decode(std::span<const uint8_t> payload, ManifestResponse& out) {
             out.files.push_back(std::move(f));
         }
     }
+    return finish(ok, r);
+}
+
+ErrorCode decode(std::span<const uint8_t> payload, ChunkRequest& out) {
+    PayloadReader r(payload);
+    const bool ok = r.str(out.manifest_id, kMaxIdBytes) && r.str(out.relative_path, kMaxPathBytes) &&
+                    r.u64(out.offset) && r.u32(out.length) && !out.manifest_id.empty() &&
+                    !out.relative_path.empty() && out.length > 0 && out.length <= kMaxChunkBytes;
+    return finish(ok, r);
+}
+
+ErrorCode decode_chunk(std::span<const uint8_t> payload, uint64_t& out_offset,
+                       std::span<const uint8_t>& out_data) {
+    PayloadReader r(payload);
+    const bool ok = r.u64(out_offset) && r.bytes(out_data, kMaxChunkBytes);
     return finish(ok, r);
 }
 

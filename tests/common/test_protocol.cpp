@@ -152,6 +152,47 @@ int main() {
         assert(info.wire_code == "unauthorized" && info.message == "invalid access token");
     }
 
+    // 9. Chunk request and data chunk round-trip; invalid lengths are rejected
+    {
+        proto::ChunkRequest req;
+        req.manifest_id = "man_1";
+        req.relative_path = "dir/ünïcode.bin";
+        req.offset = (1ULL << 40) + 3;
+        req.length = proto::kMaxChunkBytes;
+        proto::ChunkRequest back;
+        assert(proto::decode(proto::encode(req), back) == ErrorCode::kOk);
+        assert(back.manifest_id == req.manifest_id && back.relative_path == req.relative_path);
+        assert(back.offset == req.offset && back.length == req.length);
+
+        req.length = 0;
+        assert(proto::decode(proto::encode(req), back) == ErrorCode::kProtocolViolation);
+        req.length = proto::kMaxChunkBytes + 1;
+        assert(proto::decode(proto::encode(req), back) == ErrorCode::kProtocolViolation);
+        req.length = 1;
+        req.relative_path.clear();
+        assert(proto::decode(proto::encode(req), back) == ErrorCode::kProtocolViolation);
+
+        proto::DataChunk chunk;
+        chunk.offset = 65536;
+        chunk.data = {0, 1, 2, 0xFF, 0};
+        const auto bytes = proto::encode(chunk);
+        uint64_t offset = 0;
+        std::span<const uint8_t> data;
+        assert(proto::decode_chunk(bytes, offset, data) == ErrorCode::kOk);
+        assert(offset == 65536);
+        assert(std::vector<uint8_t>(data.begin(), data.end()) == chunk.data);
+
+        auto truncated = bytes;
+        truncated.pop_back();
+        assert(proto::decode_chunk(truncated, offset, data) == ErrorCode::kProtocolViolation);
+
+        // Declared body larger than the chunk limit is refused before reading it.
+        proto::PayloadWriter w;
+        w.u64(0);
+        w.u32(proto::kMaxChunkBytes + 1);
+        assert(proto::decode_chunk(w.take(), offset, data) == ErrorCode::kProtocolViolation);
+    }
+
     std::cout << "[SMOKE_TEST_PASSED] Protocol codec round-trips and adversarial boundaries verified.\n";
     return 0;
 }

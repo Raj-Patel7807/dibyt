@@ -20,8 +20,9 @@ enum class MessageType : uint16_t {
     kManifestResp   = 0x0011,
     kLeaseTaskReq   = 0x0020,
     kLeaseTaskResp  = 0x0021,
-    kDataChunk      = 0x0030,
+    kDataChunk      = 0x0030, // server -> client: file bytes answering CHUNK_REQ
     kCheckpointAck  = 0x0031,
+    kChunkReq       = 0x0032, // client -> server: read part of a manifest file
     kHeartbeat      = 0x0040,
     kErrorAbort     = 0x00FF
 };
