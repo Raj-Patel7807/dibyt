@@ -79,6 +79,10 @@ ExitCode parse_arguments(
             out_opts.collection_id = args[++i];
         } else if (arg == "--token-file" && i + 1 < args.size()) {
             out_opts.token_file = args[++i];
+        } else if (arg == "--home" && i + 1 < args.size()) {
+            out_opts.home = args[++i];
+        } else if (!arg.empty() && arg[0] != '-') {
+            out_opts.args.push_back(arg);
         } else if (arg == "--transfer" && i + 1 < args.size()) {
             out_opts.transfer_id = args[++i];
         } else if (arg == "--port" && i + 1 < args.size()) {
@@ -100,41 +104,51 @@ ExitCode parse_arguments(
     }
 
     // Validate subcommand requirements
-    if (out_opts.command == "publish") {
+    const auto& cmd = out_opts.command;
+    const auto& pos = out_opts.args;
+    const auto fail = [&](std::string message) {
+        out_error_msg = std::move(message);
+        return ExitCode::kUsageError;
+    };
+    const bool takes_words = cmd == "config" || cmd == "collections" || cmd == "transfers";
+    if (!takes_words && !pos.empty()) {
+        return fail("Unexpected argument: " + pos[0]);
+    }
+    if (cmd == "publish") {
         if (out_opts.path.empty()) {
-            out_error_msg = "--path <directory> is required for 'publish'";
-            return ExitCode::kUsageError;
+            return fail("--path <directory> is required for 'publish'");
         }
         if (out_opts.name.empty()) {
             out_opts.name = "default_collection";
         }
         if (out_opts.name.size() > 128) {
-            out_error_msg = "--name must be at most 128 bytes";
-            return ExitCode::kUsageError;
+            return fail("--name must be at most 128 bytes");
         }
-        if (!out_opts.collection_id.empty() && out_opts.db_path.empty()) {
-            out_error_msg = "--collection requires --db";
-            return ExitCode::kUsageError;
-        }
-    } else if (out_opts.command == "fetch") {
+    } else if (cmd == "fetch") {
         if (out_opts.dest_dir.empty()) {
-            out_error_msg = "--dest <directory> is required for 'fetch'";
-            return ExitCode::kUsageError;
+            return fail("--dest <directory> is required for 'fetch'");
         }
         if (out_opts.path.empty() == out_opts.collection_id.empty()) {
-            out_error_msg = "'fetch' needs exactly one source: --collection <id> (remote) or --path <dir> (local)";
-            return ExitCode::kUsageError;
+            return fail("'fetch' needs exactly one source: --collection <id> (remote) or --path <dir> (local)");
         }
-    } else if (out_opts.command == "pause" || out_opts.command == "resume" || out_opts.command == "cancel") {
-        if (out_opts.transfer_id.empty() || out_opts.dest_dir.empty()) {
-            out_error_msg = "'" + out_opts.command + "' needs --transfer <trf_id> and --dest <directory>";
-            return ExitCode::kUsageError;
+    } else if (cmd == "pause" || cmd == "resume" || cmd == "cancel" || cmd == "retry") {
+        if (out_opts.transfer_id.empty()) {
+            return fail("'" + cmd + "' needs --transfer <trf_id>");
         }
-    } else if (out_opts.command == "status") {
-        // Status does not require additional arguments
-    } else {
-        out_error_msg = "Unknown command: '" + out_opts.command + "'. Run 'dibyt --help' for available commands.";
-        return ExitCode::kUsageError;
+    } else if (cmd == "config") {
+        const bool show = pos.size() == 1 && pos[0] == "show";
+        const bool set = pos.size() == 3 && pos[0] == "set";
+        if (!show && !set) {
+            return fail("usage: dibyt config show | dibyt config set <key> <value>");
+        }
+    } else if (cmd == "collections" || cmd == "transfers") {
+        const bool list = pos.size() == 1 && pos[0] == "list";
+        const bool show = pos.size() == 2 && pos[0] == "show";
+        if (!list && !show) {
+            return fail("usage: dibyt " + cmd + " list | dibyt " + cmd + " show <id>");
+        }
+    } else if (cmd != "init" && cmd != "status") {
+        return fail("Unknown command: '" + cmd + "'. Run 'dibyt --help' for available commands.");
     }
 
     return ExitCode::kSuccess;
@@ -142,13 +156,15 @@ ExitCode parse_arguments(
 
 void print_help(std::string_view subcommand) {
     if (subcommand == "publish") {
-        std::cout << "Usage: dibyt publish --path <dir> [--name <name>] [--db <file>] [--collection <col_id>] [--json]\n\n"
-                  << "Scan a local directory and generate an authoritative, immutable manifest.\n\n"
+        std::cout << "Usage: dibyt publish --path <dir> [--name <name>] [--collection <col_id>] [--home <dir>]\n"
+                  << "                     [--db <file>] [--json]\n\n"
+                  << "Scan a local folder and record an immutable manifest that dibyt-server serves.\n"
+                  << "Publishing only happens here, on the machine that holds the files.\n\n"
                   << "Options:\n"
-                  << "  --path <path>    Local filesystem path to publish (required)\n"
-                  << "  --name <name>    Logical collection name (default: default_collection)\n"
-                  << "  --db <file>      Record the collection and manifest in this state database\n"
-                  << "                   (the file dibyt-server serves from)\n"
+                  << "  --path <path>    Local folder to publish (required)\n"
+                  << "  --name <name>    Collection name (default: default_collection)\n"
+                  << "  --home <dir>     Agent home (default: DIBYT_HOME or ~/.dibyt); created if missing\n"
+                  << "  --db <file>      Use this database instead of the agent home one\n"
                   << "  --collection <id> Add a new manifest version to an existing collection\n"
                   << "  --json           Format output as machine-readable JSON\n";
         return;
@@ -174,43 +190,68 @@ void print_help(std::string_view subcommand) {
         return;
     }
 
-    if (subcommand == "pause" || subcommand == "resume" || subcommand == "cancel") {
-        std::cout << "Usage: dibyt pause  --transfer <trf_id> --dest <dir>\n"
-                  << "       dibyt resume --transfer <trf_id> --dest <dir> [--token-file <f>] [--workers <N>]\n"
+    if (subcommand == "pause" || subcommand == "resume" || subcommand == "cancel" || subcommand == "retry") {
+        std::cout << "Usage: dibyt pause  --transfer <trf_id> [--dest <dir>]\n"
+                  << "       dibyt resume --transfer <trf_id> [--dest <dir>] [--token-file <f>] [--workers <N>]\n"
                   << "                    [--overwrite] [--json]\n"
-                  << "       dibyt cancel --transfer <trf_id> --dest <dir>\n\n"
+                  << "       dibyt retry  --transfer <trf_id> [--dest <dir>] [same options as resume]\n"
+                  << "       dibyt cancel --transfer <trf_id> [--dest <dir>]\n\n"
                   << "pause   Stop a transfer after its current chunk, keeping verified progress.\n"
                   << "resume  Continue a paused, failed or interrupted transfer. Staged bytes are\n"
                   << "        checked again; only missing or damaged parts are downloaded.\n"
+                  << "retry   Same as resume, but only for a failed transfer.\n"
                   << "cancel  Stop a transfer and delete its partial files. Finished files stay.\n\n"
+                  << "--dest is needed only for transfers this agent home does not know.\n"
                   << "The transfer ID is printed when 'dibyt fetch' starts. Repeating a command is safe.\n"
                   << "Ctrl+C during fetch or resume pauses the transfer.\n";
+        return;
+    }
+
+    if (subcommand == "init" || subcommand == "config") {
+        std::cout << "Usage: dibyt init [--home <dir>] [--json]\n"
+                  << "       dibyt config show [--home <dir>] [--json]\n"
+                  << "       dibyt config set <key> <value> [--home <dir>]\n\n"
+                  << "init creates the agent home (default: DIBYT_HOME or ~/.dibyt) with a config file,\n"
+                  << "a random access token (owner-only file) and the agent database. Nothing existing\n"
+                  << "is overwritten. No cloud account is needed.\n\n"
+                  << "Settings: data_bind, data_port, api_port, api_origins (comma-separated).\n"
+                  << "dibyt-server reads them at start; restart it after a change.\n";
+        return;
+    }
+
+    if (subcommand == "collections" || subcommand == "transfers" || subcommand == "status") {
+        std::cout << "Usage: dibyt collections list | show <col_id> [--home <dir>] [--json]\n"
+                  << "       dibyt transfers list | show <trf_id> [--home <dir>] [--json]\n"
+                  << "       dibyt status [--transfer <trf_id>] [--home <dir>] [--json]\n\n"
+                  << "collections  Collections published from this agent home.\n"
+                  << "transfers    Downloads started from this agent home, with durable progress.\n"
+                  << "status       Agent home, counts, and whether dibyt-server and its local API\n"
+                  << "             answer on the configured ports. With --transfer, one transfer.\n";
         return;
     }
 
     std::cout << "Dibyt — " << core::kProductTagline << "\n\n"
               << "Usage: dibyt <command> [options]\n\n"
               << "Commands:\n"
-              << "  publish          Scan and publish an immutable file collection manifest\n"
+              << "  init             Create the agent home: config, access token, database\n"
+              << "  config           Show or change agent settings\n"
+              << "  publish          Scan a local folder and publish an immutable manifest\n"
+              << "  collections      List or show published collections\n"
               << "  fetch            Download a collection from a dibyt-server (or copy a folder)\n"
+              << "  transfers        List or show transfers\n"
               << "  pause            Pause a running transfer (keeps verified progress)\n"
               << "  resume           Continue a paused, failed or interrupted transfer\n"
+              << "  retry            Resume a failed transfer\n"
               << "  cancel           Stop a transfer and delete its partial files\n"
-              << "  status           Inspect active transfers and daemon health\n"
+              << "  status           Agent status, or one transfer with --transfer\n"
               << "  help             Display help for a specific command\n\n"
+              << "Run the server (data plane + local API) with: dibyt-server [--home <dir>]\n\n"
               << "Global Options:\n"
               << "  -v, --version    Show version descriptors\n"
               << "  -h, --help       Show help options\n"
               << "      --json       Output results in structured JSON\n"
               << "      --quiet      Suppress non-essential progress lines\n"
               << "      --verbose    Enable detailed operational diagnostics\n";
-}
-
-void print_json_status(std::string_view status, std::string_view message) {
-    std::cout << "{\n"
-              << "  \"status\": \"" << status << "\",\n"
-              << "  \"message\": \"" << message << "\"\n"
-              << "}\n";
 }
 
 } // namespace dibyt::cli

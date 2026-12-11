@@ -79,22 +79,56 @@ int main() {
         dibyt::cli::CommandOptions local;
         assert(parse({"dibyt", "fetch", "--path", "src", "--dest", "out"}, local) == dibyt::cli::ExitCode::kSuccess);
 
-        // 6. pause / resume / cancel need both --transfer and --dest
-        for (const char* command : {"pause", "resume", "cancel"}) {
+        // 6. pause / resume / cancel / retry need --transfer; --dest is optional
+        //    (the agent home remembers where each transfer lives)
+        for (const char* command : {"pause", "resume", "cancel", "retry"}) {
             dibyt::cli::CommandOptions ok;
             assert(parse({"dibyt", command, "--transfer", "trf_X", "--dest", "out"}, ok) ==
                    dibyt::cli::ExitCode::kSuccess);
             assert(ok.command == command && ok.transfer_id == "trf_X" && ok.dest_dir == "out");
             dibyt::cli::CommandOptions no_dest;
-            assert(parse({"dibyt", command, "--transfer", "trf_X"}, no_dest) == dibyt::cli::ExitCode::kUsageError);
+            assert(parse({"dibyt", command, "--transfer", "trf_X"}, no_dest) == dibyt::cli::ExitCode::kSuccess);
             dibyt::cli::CommandOptions no_id;
             assert(parse({"dibyt", command, "--dest", "out"}, no_id) == dibyt::cli::ExitCode::kUsageError);
+            dibyt::cli::CommandOptions extra_word;
+            assert(parse({"dibyt", command, "--transfer", "trf_X", "now"}, extra_word) ==
+                   dibyt::cli::ExitCode::kUsageError);
         }
         dibyt::cli::CommandOptions resume_opts;
         assert(parse({"dibyt", "resume", "--transfer", "trf_X", "--dest", "out", "--token-file", "tok", "--workers",
                       "2"},
                      resume_opts) == dibyt::cli::ExitCode::kSuccess);
         assert(resume_opts.token_file == "tok" && resume_opts.workers == 2);
+
+        // 7. init / config / collections / transfers / status
+        dibyt::cli::CommandOptions init;
+        assert(parse({"dibyt", "init", "--home", "h"}, init) == dibyt::cli::ExitCode::kSuccess && init.home == "h");
+        dibyt::cli::CommandOptions show;
+        assert(parse({"dibyt", "config", "show"}, show) == dibyt::cli::ExitCode::kSuccess);
+        dibyt::cli::CommandOptions set;
+        assert(parse({"dibyt", "config", "set", "api_port", "9500"}, set) == dibyt::cli::ExitCode::kSuccess);
+        assert(set.args.size() == 3 && set.args[1] == "api_port" && set.args[2] == "9500");
+        dibyt::cli::CommandOptions set_missing;
+        assert(parse({"dibyt", "config", "set", "api_port"}, set_missing) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions config_none;
+        assert(parse({"dibyt", "config"}, config_none) == dibyt::cli::ExitCode::kUsageError);
+        for (const char* command : {"collections", "transfers"}) {
+            dibyt::cli::CommandOptions list;
+            assert(parse({"dibyt", command, "list", "--json"}, list) == dibyt::cli::ExitCode::kSuccess && list.json);
+            dibyt::cli::CommandOptions one;
+            assert(parse({"dibyt", command, "show", "x_1"}, one) == dibyt::cli::ExitCode::kSuccess);
+            dibyt::cli::CommandOptions no_id;
+            assert(parse({"dibyt", command, "show"}, no_id) == dibyt::cli::ExitCode::kUsageError);
+            dibyt::cli::CommandOptions bad;
+            assert(parse({"dibyt", command, "delete", "x_1"}, bad) == dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::cli::CommandOptions status;
+        assert(parse({"dibyt", "status", "--transfer", "trf_X"}, status) == dibyt::cli::ExitCode::kSuccess);
+        dibyt::cli::CommandOptions publish_words;
+        assert(parse({"dibyt", "publish", "--path", "p", "extra"}, publish_words) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions publish_version;
+        assert(parse({"dibyt", "publish", "--path", "p", "--collection", "col_X"}, publish_version) ==
+               dibyt::cli::ExitCode::kSuccess);
     }
 
     std::cout << "[SMOKE_TEST_PASSED] CLI parsing and validation logic verified successfully.\n";

@@ -30,7 +30,9 @@ struct CommandOptions {
     std::string db_path;        // publish: SQLite state database to record the manifest in
     std::string collection_id;  // publish: collection to add a version to; fetch: collection to download
     std::string token_file;     // fetch/resume: file holding the access token (else DIBYT_ACCESS_TOKEN)
-    std::string transfer_id;    // pause/resume/cancel: transfer to act on
+    std::string transfer_id;    // pause/resume/cancel/retry/status: transfer to act on
+    std::string home;           // agent home folder (else DIBYT_HOME, else ~/.dibyt)
+    std::vector<std::string> args; // positional words after the command, e.g. "set data_port 9090"
     bool json{false};
     bool quiet{false};
     bool verbose{false};
@@ -49,8 +51,5 @@ struct CommandOptions {
 
 // Display top-level and subcommand help screens
 void print_help(std::string_view subcommand = "");
-
-// Render structured status output
-void print_json_status(std::string_view status, std::string_view message);
 
 } // namespace dibyt::cli

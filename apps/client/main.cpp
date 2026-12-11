@@ -1,6 +1,9 @@
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +12,10 @@
 #include "cli_parser.hpp"
 #include "common/config.hpp"
 #include "common/contracts.hpp"
+#include "common/home.hpp"
+#include "common/json.hpp"
+#include "common/local_state.hpp"
+#include "common/networking/tcp.hpp"
 #include "common/version.hpp"
 #include "common/manifest/manifest.hpp"
 #include "common/storage/database.hpp"
@@ -181,10 +188,6 @@ dibyt::core::ErrorCode run_pausable(dibyt::transfer::TransferEngine& engine, Wor
     return err;
 }
 
-std::filesystem::path state_db_path(const std::string& dest) {
-    return std::filesystem::path(dest) / ".dibyt-staging" / "meta.db";
-}
-
 // Prints the result of fetch/resume and returns the process exit code.
 int report_transfer(const dibyt::transfer::TransferEngine& engine, dibyt::core::ErrorCode err,
                     const dibyt::manifest::Manifest& manifest, const dibyt::cli::CommandOptions& opts) {
@@ -234,17 +237,109 @@ int report_transfer(const dibyt::transfer::TransferEngine& engine, dibyt::core::
     return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
 }
 
-dibyt::transfer::EngineConfig engine_config(const dibyt::cli::CommandOptions& opts) {
+// Records each started transfer in the agent database (when there is one) so that
+// `dibyt transfers` and the local API can find it later, even after a crash.
+dibyt::transfer::EngineConfig engine_config(const dibyt::cli::CommandOptions& opts,
+                                            dibyt::storage::Database* agent_db) {
     dibyt::transfer::EngineConfig config;
     config.num_workers = opts.workers;
     config.overwrite_policy = opts.overwrite ? dibyt::transfer::OverwritePolicy::kOverwrite
                                              : dibyt::transfer::OverwritePolicy::kDisallow;
     const std::string dest = opts.dest_dir;
-    config.on_started = [dest](const dibyt::core::SessionId& id) {
-        std::cerr << "Transfer " << id.value() << " started (pause: dibyt pause --transfer " << id.value()
-                  << " --dest " << dest << ")\n";
+    config.on_started = [dest, agent_db](const dibyt::core::SessionId& id) {
+        if (agent_db != nullptr && dibyt::local::register_transfer(*agent_db, id, dest) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Warning: could not record the transfer in the agent database\n";
+        }
+        std::cerr << "Transfer " << id.value() << " started (pause: dibyt pause --transfer " << id.value() << ")\n";
     };
     return config;
+}
+
+constexpr int kOk = 0;
+
+int exit_with(dibyt::cli::ExitCode code) {
+    return static_cast<int>(code);
+}
+
+// Opens the agent database: --db if given, else the agent home's. With `create`
+// the home is initialised first (publish and fetch); otherwise it must exist.
+int open_agent_db(const dibyt::cli::CommandOptions& opts, bool create, dibyt::storage::Database& db) {
+    std::filesystem::path path = opts.db_path;
+    if (path.empty()) {
+        const auto root = dibyt::home::resolve(opts.home);
+        if (create) {
+            bool created = false;
+            std::string error;
+            if (dibyt::home::init(root, created, error) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: " << error << "\n";
+                return exit_with(dibyt::cli::ExitCode::kStorageError);
+            }
+        } else if (std::error_code ec; !std::filesystem::exists(dibyt::home::paths_for(root).config, ec)) {
+            std::cerr << "Error: no agent home at " << root.string() << ". Run 'dibyt init' first.\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        path = dibyt::home::paths_for(root).db;
+    }
+    if (auto err = db.open(path); err != dibyt::core::ErrorCode::kOk) {
+        std::cerr << "Error: cannot open database " << path.string() << ": "
+                  << dibyt::core::error_code_to_string(err) << "\n";
+        return exit_with(dibyt::cli::ExitCode::kStorageError);
+    }
+    return kOk;
+}
+
+// True when something accepts TCP connections on host:port.
+bool port_open(const std::string& host, uint16_t port) {
+    dibyt::networking::TcpConnection conn;
+    return dibyt::networking::TcpConnection::connect_to(host, port, std::chrono::milliseconds(500), conn) ==
+           dibyt::core::ErrorCode::kOk;
+}
+
+// True when the local API answers GET /health with 200.
+bool api_healthy(uint16_t port) {
+    dibyt::networking::TcpConnection conn;
+    if (dibyt::networking::TcpConnection::connect_to("127.0.0.1", port, std::chrono::milliseconds(500), conn) !=
+        dibyt::core::ErrorCode::kOk) {
+        return false;
+    }
+    const std::string request = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if (conn.send_all(std::span(reinterpret_cast<const uint8_t*>(request.data()), request.size())) !=
+        dibyt::core::ErrorCode::kOk) {
+        return false;
+    }
+    std::array<uint8_t, 64> buffer{};
+    size_t got = 0;
+    if (conn.recv_some(buffer, got) != dibyt::core::ErrorCode::kOk) {
+        return false;
+    }
+    return std::string_view(reinterpret_cast<const char*>(buffer.data()), got).starts_with("HTTP/1.1 200");
+}
+
+std::string human_bytes(uint64_t bytes) {
+    const char* units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    double value = static_cast<double>(bytes);
+    size_t unit = 0;
+    while (value >= 1024.0 && unit + 1 < std::size(units)) {
+        value /= 1024.0;
+        ++unit;
+    }
+    char text[32];
+    std::snprintf(text, sizeof(text), unit == 0 ? "%.0f %s" : "%.1f %s", value, units[unit]);
+    return text;
+}
+
+void print_transfer(const dibyt::local::TransferView& t) {
+    const auto& r = t.record;
+    std::cout << r.id.value() << "  " << dibyt::core::contract::to_string(r.state) << "  "
+              << human_bytes(t.progress.durable_bytes) << " / " << human_bytes(r.bytes_total) << " durable, "
+              << t.progress.files_completed << "/" << r.files_total << " files verified\n"
+              << "    source " << r.source << " -> " << t.destination.string() << "\n";
+    if (!r.error_code.empty()) {
+        std::cout << "    last error: " << r.error_code << "\n";
+    }
+    if (!r.requested_action.empty()) {
+        std::cout << "    pending request: " << r.requested_action << "\n";
+    }
 }
 
 } // namespace
@@ -292,11 +387,22 @@ int main(int argc, char* argv[]) {
         }
 
         PublishResult published;
-        if (!opts.db_path.empty()) {
+        {
+            std::string db_path = opts.db_path;
+            if (db_path.empty()) {
+                const auto home_root = dibyt::home::resolve(opts.home);
+                bool created = false;
+                std::string home_error;
+                if (dibyt::home::init(home_root, created, home_error) != dibyt::core::ErrorCode::kOk) {
+                    std::cerr << "Publish failed: " << home_error << "\n";
+                    return exit_with(dibyt::cli::ExitCode::kStorageError);
+                }
+                db_path = dibyt::home::paths_for(home_root).db.string();
+            }
             std::error_code ec;
             const auto root = std::filesystem::weakly_canonical(opts.path, ec);
             std::string persist_error;
-            auto persist_err = persist_manifest(opts.db_path, opts.collection_id,
+            auto persist_err = persist_manifest(db_path, opts.collection_id,
                                                 ec ? opts.path : root.string(), manifest,
                                                 published, persist_error);
             if (persist_err != dibyt::core::ErrorCode::kOk) {
@@ -310,12 +416,10 @@ int main(int argc, char* argv[]) {
 
         if (opts.json) {
             std::cout << "{\n"
-                      << "  \"collection\": \"" << manifest.collection_name << "\",\n";
-            if (!published.manifest_id.empty()) {
-                std::cout << "  \"collection_id\": \"" << published.collection_id << "\",\n"
-                          << "  \"manifest_id\": \"" << published.manifest_id << "\",\n"
-                          << "  \"version\": " << published.version << ",\n";
-            }
+                      << "  \"collection\": " << dibyt::json::quote(manifest.collection_name) << ",\n"
+                      << "  \"collection_id\": \"" << published.collection_id << "\",\n"
+                      << "  \"manifest_id\": \"" << published.manifest_id << "\",\n"
+                      << "  \"version\": " << published.version << ",\n";
             std::cout << "  \"files_count\": " << manifest.files.size() << ",\n"
                       << "  \"total_bytes\": " << manifest.total_size_bytes << "\n"
                       << "}\n";
@@ -323,10 +427,8 @@ int main(int argc, char* argv[]) {
             std::cout << "Published collection '" << manifest.collection_name << "': "
                       << manifest.files.size() << " files ("
                       << manifest.total_size_bytes << " bytes)\n";
-            if (!published.manifest_id.empty()) {
-                std::cout << "Collection " << published.collection_id << " manifest "
-                          << published.manifest_id << " (version " << published.version << ")\n";
-            }
+            std::cout << "Collection " << published.collection_id << " manifest "
+                      << published.manifest_id << " (version " << published.version << ")\n";
         }
         return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
     }
@@ -353,13 +455,17 @@ int main(int argc, char* argv[]) {
         }
 
         dibyt::storage::Database db;
-        if (auto db_err = db.open(state_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Cannot open state database " << state_db_path(opts.dest_dir).string() << ": "
+        if (auto db_err = db.open(dibyt::local::transfer_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Cannot open state database " << dibyt::local::transfer_db_path(opts.dest_dir).string() << ": "
                       << dibyt::core::error_code_to_string(db_err) << "\n";
             return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
         }
 
-        dibyt::transfer::TransferEngine engine(db, engine_config(opts));
+        dibyt::storage::Database agent_db;
+        if (int rc = open_agent_db(opts, true, agent_db); rc != kOk) {
+            return rc;
+        }
+        dibyt::transfer::TransferEngine engine(db, engine_config(opts, &agent_db));
         dibyt::core::ErrorCode transfer_err;
         if (remote) {
             if (!dibyt::networking::init_network_subsystem()) {
@@ -383,44 +489,73 @@ int main(int argc, char* argv[]) {
         return report_transfer(engine, transfer_err, manifest, opts);
     }
 
-    if (opts.command == "pause" || opts.command == "cancel" || opts.command == "resume") {
-        if (!std::filesystem::exists(state_db_path(opts.dest_dir))) {
-            std::cerr << "Error: no transfers are recorded in " << opts.dest_dir << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
-        }
-        dibyt::storage::Database db;
-        if (auto db_err = db.open(state_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
-            std::cerr << "Cannot open state database: " << dibyt::core::error_code_to_string(db_err) << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kStorageError);
+    if (opts.command == "pause" || opts.command == "cancel" || opts.command == "resume" ||
+        opts.command == "retry") {
+        if (!dibyt::core::contract::is_valid_id(dibyt::core::contract::IdKind::kTransfer, opts.transfer_id)) {
+            std::cerr << "Error: --transfer must be a transfer id (trf_...)\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
         }
         const dibyt::core::SessionId id(opts.transfer_id);
+        // The agent database knows where each transfer it started lives.
+        dibyt::storage::Database agent_db;
+        std::error_code ec;
+        const bool home_exists =
+            std::filesystem::exists(dibyt::home::paths_for(dibyt::home::resolve(opts.home)).config, ec);
+        const bool have_agent_db =
+            (home_exists || !opts.db_path.empty()) && open_agent_db(opts, false, agent_db) == kOk;
+        if (opts.dest_dir.empty()) {
+            std::filesystem::path known;
+            if (!have_agent_db || dibyt::local::find_destination(agent_db, id, known) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: transfer " << opts.transfer_id
+                          << " is not known to this agent home; pass --dest <folder>\n";
+                return exit_with(dibyt::cli::ExitCode::kUsageError);
+            }
+            opts.dest_dir = known.string();
+        }
+        if (!std::filesystem::exists(dibyt::local::transfer_db_path(opts.dest_dir))) {
+            std::cerr << "Error: no transfers are recorded in " << opts.dest_dir << "\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::storage::Database db;
+        if (auto db_err = db.open(dibyt::local::transfer_db_path(opts.dest_dir)); db_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Cannot open state database: " << dibyt::core::error_code_to_string(db_err) << "\n";
+            return exit_with(dibyt::cli::ExitCode::kStorageError);
+        }
 
-        if (opts.command != "resume") {
+        if (opts.command == "pause" || opts.command == "cancel") {
             std::string message;
             const auto err = dibyt::transfer::TransferEngine::request_control(db, id, opts.dest_dir,
                                                                              opts.command, message);
             std::cout << "Transfer " << opts.transfer_id << ": " << message << "\n";
-            return err == dibyt::core::ErrorCode::kOk ? static_cast<int>(dibyt::cli::ExitCode::kSuccess)
-                                                      : static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+            return err == dibyt::core::ErrorCode::kOk ? exit_with(dibyt::cli::ExitCode::kSuccess)
+                                                      : exit_with(dibyt::cli::ExitCode::kUsageError);
         }
 
         dibyt::storage::TransferRecord record;
         if (db.get_transfer(id, record) != dibyt::core::ErrorCode::kOk) {
             std::cerr << "Error: transfer " << opts.transfer_id << " not found in " << opts.dest_dir << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        if (opts.command == "retry" && record.state != dibyt::core::contract::TransferState::kFailed) {
+            std::cerr << "Error: only a failed transfer can be retried; this one is "
+                      << dibyt::core::contract::to_string(record.state) << " (use 'dibyt resume')\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        if (have_agent_db) {
+            (void)dibyt::local::register_transfer(agent_db, id, opts.dest_dir);
         }
         std::string token;
         std::string token_error;
         const bool remote = !record.manifest_id.empty();
         if (remote && !read_token(opts.token_file, token, token_error)) {
             std::cerr << "Error: " << token_error << "\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
         }
         if (remote && !dibyt::networking::init_network_subsystem()) {
             std::cerr << "Error: cannot initialise networking\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kNetworkFailure);
+            return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
         }
-        dibyt::transfer::TransferEngine engine(db, engine_config(opts));
+        dibyt::transfer::TransferEngine engine(db, engine_config(opts, nullptr));
         dibyt::manifest::Manifest manifest;
         const auto err = run_pausable(engine, [&] {
             return engine.resume_transfer(id, opts.dest_dir, token, manifest);
@@ -431,19 +566,238 @@ int main(int argc, char* argv[]) {
         if (err == dibyt::core::ErrorCode::kConflict) {
             std::cerr << "Cannot resume " << opts.transfer_id << ": it is completed, canceled, "
                       << "or running in another process.\n";
-            return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
         }
         db.close();
         return report_transfer(engine, err, manifest, opts);
     }
 
-    if (opts.command == "status") {
-        if (opts.json) {
-            dibyt::cli::print_json_status("idle", "No active transfer running");
-        } else {
-            std::cout << "Dibyt Daemon Status: IDLE (No transfers running)\n";
+    if (opts.command == "init") {
+        const auto root = dibyt::home::resolve(opts.home);
+        bool created = false;
+        std::string error;
+        if (dibyt::home::init(root, created, error) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: " << error << "\n";
+            return exit_with(dibyt::cli::ExitCode::kStorageError);
         }
-        return static_cast<int>(dibyt::cli::ExitCode::kSuccess);
+        dibyt::storage::Database db;
+        if (int rc = open_agent_db(opts, false, db); rc != kOk) {
+            return rc;
+        }
+        const auto paths = dibyt::home::paths_for(root);
+        if (opts.json) {
+            std::cout << "{\"home\":" << dibyt::json::quote(paths.root.string())
+                      << ",\"config\":" << dibyt::json::quote(paths.config.string())
+                      << ",\"token_file\":" << dibyt::json::quote(paths.token.string())
+                      << ",\"database\":" << dibyt::json::quote(paths.db.string())
+                      << ",\"created\":" << (created ? "true" : "false") << "}\n";
+        } else {
+            std::cout << "Agent home " << (created ? "created" : "already set up") << " at " << paths.root.string()
+                      << "\n  config:   " << paths.config.string()
+                      << "\n  token:    " << paths.token.string() << " (secret: share it only with recipients)"
+                      << "\n  database: " << paths.db.string()
+                      << "\nNext: dibyt publish --path <folder>, then run dibyt-server.\n";
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (opts.command == "config") {
+        const auto root = dibyt::home::resolve(opts.home);
+        if (!std::filesystem::exists(dibyt::home::paths_for(root).config)) {
+            std::cerr << "Error: no agent home at " << root.string() << ". Run 'dibyt init' first.\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::home::HomeConfig config;
+        std::string error;
+        if (dibyt::home::load_config(root, config, error) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: " << error << "\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        if (opts.args[0] == "set") {
+            if (dibyt::home::set_value(config, opts.args[1], opts.args[2], error) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: " << error << "\n";
+                return exit_with(dibyt::cli::ExitCode::kUsageError);
+            }
+            if (dibyt::home::save_config(root, config) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: cannot write the config file\n";
+                return exit_with(dibyt::cli::ExitCode::kStorageError);
+            }
+        }
+        const auto items = dibyt::home::entries(config);
+        if (opts.json) {
+            std::cout << "{";
+            for (size_t i = 0; i < items.size(); ++i) {
+                std::cout << (i ? "," : "") << dibyt::json::quote(items[i].first) << ":"
+                          << dibyt::json::quote(items[i].second);
+            }
+            std::cout << "}\n";
+        } else {
+            for (const auto& [key, value] : items) {
+                std::cout << key << " = " << value << "\n";
+            }
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (opts.command == "collections") {
+        dibyt::storage::Database db;
+        if (int rc = open_agent_db(opts, false, db); rc != kOk) {
+            return rc;
+        }
+        if (opts.args[0] == "list") {
+            std::vector<dibyt::storage::CollectionRecord> cols;
+            if (db.list_collections(cols) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: cannot read collections\n";
+                return exit_with(dibyt::cli::ExitCode::kStorageError);
+            }
+            if (opts.json) {
+                std::cout << "[";
+            } else if (cols.empty()) {
+                std::cout << "No collections published yet. Use: dibyt publish --path <folder>\n";
+            }
+            for (size_t i = 0; i < cols.size(); ++i) {
+                dibyt::storage::ManifestRecord latest;
+                const bool has = db.get_latest_manifest(cols[i].id, latest) == dibyt::core::ErrorCode::kOk;
+                if (opts.json) {
+                    std::cout << (i ? "," : "") << dibyt::local::collection_json(cols[i], has ? &latest : nullptr);
+                } else {
+                    std::cout << cols[i].id.value() << "  " << cols[i].name << "  " << cols[i].file_count
+                              << " files, " << human_bytes(cols[i].total_size_bytes)
+                              << (has ? "  v" + std::to_string(latest.version) : "") << "  " << cols[i].root_path
+                              << "\n";
+                }
+            }
+            if (opts.json) {
+                std::cout << "]\n";
+            }
+            return exit_with(dibyt::cli::ExitCode::kSuccess);
+        }
+        dibyt::storage::CollectionRecord col;
+        const auto get_err = dibyt::core::contract::is_valid_id(dibyt::core::contract::IdKind::kCollection, opts.args[1])
+                                 ? db.get_collection(dibyt::core::CollectionId(opts.args[1]), col)
+                                 : dibyt::core::ErrorCode::kNotFound;
+        if (get_err != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: collection " << opts.args[1] << " not found\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        dibyt::storage::ManifestRecord latest;
+        std::vector<dibyt::storage::ManifestFileRecord> files;
+        const bool has = db.get_latest_manifest(col.id, latest) == dibyt::core::ErrorCode::kOk &&
+                         db.list_manifest_files(latest.id, files) == dibyt::core::ErrorCode::kOk;
+        if (opts.json) {
+            std::cout << "{\"collection\":" << dibyt::local::collection_json(col, has ? &latest : nullptr)
+                      << ",\"manifest\":" << (has ? dibyt::local::manifest_json(latest, files) : "null") << "}\n";
+        } else {
+            std::cout << col.id.value() << "  " << col.name << "\n  root: " << col.root_path << "\n";
+            if (has) {
+                std::cout << "  manifest " << latest.id << " (version " << latest.version << "): "
+                          << latest.file_count << " files, " << human_bytes(latest.total_size_bytes) << "\n";
+                for (const auto& f : files) {
+                    std::cout << "    " << f.relative_path << "  " << f.size_bytes << " bytes  " << f.sha256 << "\n";
+                }
+            }
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (opts.command == "transfers" || (opts.command == "status" && !opts.transfer_id.empty())) {
+        dibyt::storage::Database db;
+        if (int rc = open_agent_db(opts, false, db); rc != kOk) {
+            return rc;
+        }
+        const bool list = opts.command == "transfers" && opts.args[0] == "list";
+        if (list) {
+            std::vector<dibyt::local::TransferView> transfers;
+            if (dibyt::local::list_transfers(db, transfers) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Error: cannot read transfers\n";
+                return exit_with(dibyt::cli::ExitCode::kStorageError);
+            }
+            if (opts.json) {
+                std::cout << "[";
+                for (size_t i = 0; i < transfers.size(); ++i) {
+                    std::cout << (i ? "," : "") << dibyt::local::transfer_json(transfers[i]);
+                }
+                std::cout << "]\n";
+            } else if (transfers.empty()) {
+                std::cout << "No transfers yet. Use: dibyt fetch --collection <id> --dest <folder>\n";
+            } else {
+                for (const auto& t : transfers) {
+                    print_transfer(t);
+                }
+            }
+            return exit_with(dibyt::cli::ExitCode::kSuccess);
+        }
+        const std::string wanted = opts.command == "status" ? opts.transfer_id : opts.args[1];
+        const dibyt::core::SessionId id(wanted);
+        std::filesystem::path dest;
+        dibyt::local::TransferView view;
+        if (!dibyt::core::contract::is_valid_id(dibyt::core::contract::IdKind::kTransfer, wanted) ||
+            dibyt::local::find_destination(db, id, dest) != dibyt::core::ErrorCode::kOk ||
+            dibyt::local::load_transfer(dest, id, view) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: transfer " << wanted << " not found\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        if (opts.json) {
+            std::cout << dibyt::local::transfer_json(view) << "\n";
+        } else {
+            print_transfer(view);
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (opts.command == "status") {
+        const auto root = dibyt::home::resolve(opts.home);
+        const auto paths = dibyt::home::paths_for(root);
+        dibyt::home::HomeConfig config;
+        std::string error;
+        const bool initialised = std::filesystem::exists(paths.config);
+        if (initialised && dibyt::home::load_config(root, config, error) != dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: " << error << "\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+        size_t collections = 0;
+        std::vector<dibyt::local::TransferView> transfers;
+        if (initialised) {
+            dibyt::storage::Database db;
+            if (int rc = open_agent_db(opts, false, db); rc != kOk) {
+                return rc;
+            }
+            std::vector<dibyt::storage::CollectionRecord> cols;
+            (void)db.list_collections(cols);
+            collections = cols.size();
+            (void)dibyt::local::list_transfers(db, transfers);
+        }
+        const auto active = std::count_if(transfers.begin(), transfers.end(), [](const auto& t) {
+            const auto st = t.record.state;
+            using TS = dibyt::core::contract::TransferState;
+            return st == TS::kQueued || st == TS::kConnecting || st == TS::kTransferring || st == TS::kVerifying;
+        });
+        (void)dibyt::networking::init_network_subsystem();
+        const std::string probe_host = config.data_bind == "0.0.0.0" ? "127.0.0.1" : config.data_bind;
+        const bool data_up = initialised && port_open(probe_host, config.data_port);
+        const bool api_up = initialised && api_healthy(config.api_port);
+        dibyt::networking::shutdown_network_subsystem();
+        if (opts.json) {
+            std::cout << "{\"home\":" << dibyt::json::quote(root.string())
+                      << ",\"initialised\":" << (initialised ? "true" : "false")
+                      << ",\"collections\":" << collections << ",\"transfers\":{\"total\":" << transfers.size()
+                      << ",\"active\":" << active << "},\"server\":{\"data_plane\":{\"address\":"
+                      << dibyt::json::quote(probe_host + ":" + std::to_string(config.data_port))
+                      << ",\"reachable\":" << (data_up ? "true" : "false") << "},\"local_api\":{\"url\":"
+                      << dibyt::json::quote("http://127.0.0.1:" + std::to_string(config.api_port) + "/api/v1")
+                      << ",\"healthy\":" << (api_up ? "true" : "false") << "}}}\n";
+        } else if (!initialised) {
+            std::cout << "No agent home at " << root.string() << ". Run 'dibyt init' to create one.\n";
+        } else {
+            std::cout << "Agent home: " << root.string() << "\n"
+                      << "Collections: " << collections << "\n"
+                      << "Transfers: " << transfers.size() << " (" << active << " active)\n"
+                      << "Data plane " << probe_host << ":" << config.data_port << ": "
+                      << (data_up ? "accepting connections" : "not running") << "\n"
+                      << "Local API http://127.0.0.1:" << config.api_port << "/api/v1: "
+                      << (api_up ? "healthy" : "not running") << "\n";
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
     }
 
     return static_cast<int>(dibyt::cli::ExitCode::kSuccess);

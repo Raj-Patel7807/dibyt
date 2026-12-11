@@ -158,6 +158,11 @@ if(DIBYT_BUILD_TESTS)
                          $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
         set_tests_properties(test_crash_resume PROPERTIES TIMEOUT 300)
 
+        # Local mode without a cloud account: init, config, publish, server + local API, fetch.
+        add_test(NAME test_local_mode
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/local_mode.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_local_mode PROPERTIES TIMEOUT 120)
     endif()
 
     dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)
