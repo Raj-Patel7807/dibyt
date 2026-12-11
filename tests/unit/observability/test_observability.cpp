@@ -1,7 +1,30 @@
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
+#include <sstream>
+#include <string>
 #include "dibyt/observability/config.hpp"
 #include "dibyt/observability/logger.hpp"
+
+namespace {
+
+void set_env(const char* name, const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name, value);
+#else
+    (void)setenv(name, value, 1);
+#endif
+}
+
+void unset_env(const char* name) {
+#if defined(_WIN32)
+    (void)_putenv_s(name, "");
+#else
+    (void)unsetenv(name);
+#endif
+}
+
+} // namespace
 
 // Test suite for runtime configuration validation, precedence, structured logging, and metrics
 int main() {
@@ -60,6 +83,62 @@ int main() {
             "sess_01", 
             "task_01"
         );
+    }
+
+    // 5. Malformed numeric env values never throw: defaults are kept and reported
+    {
+        set_env("DIBYT_DATA_PORT", "not-a-port");
+        set_env("DIBYT_DEFAULT_WORKERS", "-3");
+        std::string err;
+        auto loaded = dibyt::observability::load_config_with_env(std::nullopt, std::nullopt,
+                                                                 std::nullopt, &err);
+        assert(loaded.data_port == 9080 && loaded.default_workers == 4);
+        assert(err.find("DIBYT_DATA_PORT") != std::string::npos);
+
+        set_env("DIBYT_DATA_PORT", "70000"); // out of uint16 range
+        err.clear();
+        loaded = dibyt::observability::load_config_with_env(std::nullopt, std::nullopt,
+                                                            std::nullopt, &err);
+        assert(loaded.data_port == 9080 && !err.empty());
+
+        set_env("DIBYT_DATA_PORT", "9500");
+        unset_env("DIBYT_DEFAULT_WORKERS");
+        err.clear();
+        loaded = dibyt::observability::load_config_with_env(std::nullopt, std::nullopt,
+                                                            std::nullopt, &err);
+        assert(loaded.data_port == 9500 && err.empty());
+        unset_env("DIBYT_DATA_PORT");
+    }
+
+    // 6. Redaction covers every occurrence and every secret key
+    {
+        using dibyt::observability::redact_secrets;
+        const auto out = redact_secrets("token=abc token=def password=hunter2,secret=s3 Bearer xyz");
+        assert(out.find("abc") == std::string::npos && out.find("def") == std::string::npos);
+        assert(out.find("hunter2") == std::string::npos && out.find("s3") == std::string::npos);
+        assert(out.find("xyz") == std::string::npos);
+        assert(redact_secrets("no secrets here") == "no secrets here");
+    }
+
+    // 7. JSON log lines stay valid when fields contain quotes, backslashes and control bytes
+    {
+        auto& logger = dibyt::observability::StructuredLogger::instance();
+        logger.set_format_json(true);
+        std::ostringstream captured;
+        auto* previous = std::cout.rdbuf(captured.rdbuf());
+        logger.log_event(dibyt::observability::LogLevel::kWarn, "ev\"il",
+                         "line1\nline2 \"quoted\" back\\slash \x01 token=leak", "s\"1");
+        std::cout.rdbuf(previous);
+        const std::string line = captured.str();
+        assert(line.find("ev\\\"il") != std::string::npos);
+        assert(line.find("line1\\nline2") != std::string::npos);
+        assert(line.find("\\\"quoted\\\"") != std::string::npos);
+        assert(line.find("back\\\\slash") != std::string::npos);
+        assert(line.find('\x01') == std::string::npos);
+        assert(line.find("leak") == std::string::npos);
+        assert(line.find("s\\\"1") != std::string::npos);
+        // Exactly one line: embedded newlines were escaped.
+        assert(line.find('\n') == line.size() - 1);
     }
 
     std::cout << "[SMOKE_TEST_PASSED] Observability, configuration, and metrics verified.\n";

@@ -35,6 +35,10 @@ namespace dibyt::networking {
 bool init_network_subsystem() noexcept;
 void shutdown_network_subsystem() noexcept;
 
+// Unblocks any thread waiting on this socket (shutdown both directions) without
+// closing the descriptor; the owning thread still closes it.
+void shutdown_socket(socket_handle_t handle) noexcept;
+
 // Low-level RAII socket handle wrapper
 class SocketHandle {
 public:
@@ -93,7 +97,12 @@ public:
 
     // High-level frame transfer over wire
     [[nodiscard]] core::ErrorCode send_frame(const protocol::Frame& frame);
-    [[nodiscard]] core::ErrorCode recv_frame(protocol::Frame& out_frame);
+    // Rejects frames whose declared payload exceeds max_payload before allocating.
+    [[nodiscard]] core::ErrorCode recv_frame(protocol::Frame& out_frame,
+                                             uint32_t max_payload = protocol::kMaxPayloadSizeBytes);
+
+    // Native handle, e.g. for shutdown_socket() from another thread.
+    [[nodiscard]] socket_handle_t native_handle() const noexcept { return socket_.get(); }
 
     // Apply socket timeout and keepalive options
     [[nodiscard]] core::ErrorCode configure_options(const SocketConfig& config) noexcept;

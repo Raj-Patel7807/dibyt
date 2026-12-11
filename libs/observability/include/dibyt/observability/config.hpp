@@ -37,11 +37,14 @@ struct RuntimeConfig {
     std::string& out_error_detail
 );
 
-// Load configuration respecting precedence: CLI > Env > Defaults
+// Load configuration respecting precedence: CLI > Env > Defaults.
+// A malformed or out-of-range numeric env value keeps the default and, when
+// out_error is given, the first such problem is described there.
 [[nodiscard]] RuntimeConfig load_config_with_env(
     std::optional<std::string_view> data_bind = std::nullopt,
     std::optional<uint16_t> data_port = std::nullopt,
-    std::optional<uint32_t> workers = std::nullopt
+    std::optional<uint32_t> workers = std::nullopt,
+    std::string* out_error = nullptr
 );
 
 } // namespace dibyt::observability

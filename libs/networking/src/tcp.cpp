@@ -93,7 +93,12 @@ core::ErrorCode TcpConnection::send_all(std::span<const uint8_t> data) noexcept 
             return core::ErrorCode::kNetworkError;
         }
 #else
-        ssize_t sent = ::send(fd, data.data() + total_sent, length - total_sent, 0);
+#if defined(MSG_NOSIGNAL)
+        constexpr int kSendFlags = MSG_NOSIGNAL; // a closed peer must not raise SIGPIPE
+#else
+        constexpr int kSendFlags = 0;
+#endif
+        ssize_t sent = ::send(fd, data.data() + total_sent, length - total_sent, kSendFlags);
         if (sent < 0) {
             if (errno == EINTR) continue;
             return core::ErrorCode::kNetworkError;
@@ -146,7 +151,7 @@ core::ErrorCode TcpConnection::send_frame(const protocol::Frame& frame) {
     return send_all(wire);
 }
 
-core::ErrorCode TcpConnection::recv_frame(protocol::Frame& out_frame) {
+core::ErrorCode TcpConnection::recv_frame(protocol::Frame& out_frame, uint32_t max_payload) {
     // 1. Read fixed 24-byte header
     uint8_t header_bytes[protocol::kHeaderSizeBytes];
     auto err = recv_exact(header_bytes);
@@ -163,6 +168,9 @@ core::ErrorCode TcpConnection::recv_frame(protocol::Frame& out_frame) {
 
     // 3. Read payload according to bounded payload length
     uint32_t payload_len = out_frame.header.payload_length;
+    if (payload_len > max_payload) {
+        return core::ErrorCode::kProtocolViolation;
+    }
     out_frame.payload.resize(payload_len);
     if (payload_len > 0) {
         err = recv_exact(out_frame.payload);
@@ -211,6 +219,17 @@ core::ErrorCode TcpConnection::connect_to(
     config.timeout = timeout;
     out_conn = TcpConnection(std::move(sock), config);
     return core::ErrorCode::kOk;
+}
+
+void shutdown_socket(socket_handle_t handle) noexcept {
+    if (handle == kInvalidSocketHandle) {
+        return;
+    }
+#if defined(_WIN32)
+    ::shutdown(handle, SD_BOTH);
+#else
+    ::shutdown(handle, SHUT_RDWR);
+#endif
 }
 
 TcpServer::TcpServer() {

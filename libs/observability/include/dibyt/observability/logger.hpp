@@ -16,6 +16,9 @@ enum class LogLevel {
     kError
 };
 
+// Replaces values following token=, password=, secret= and "Bearer " with ***REDACTED***.
+[[nodiscard]] std::string redact_secrets(std::string_view msg);
+
 // Structured JSON event logger with automatic secret redaction
 class StructuredLogger {
 public:

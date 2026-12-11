@@ -21,20 +21,6 @@ std::string get_iso8601_timestamp() {
     return std::string(buf);
 }
 
-std::string redact_secrets(std::string_view msg) {
-    std::string s(msg);
-    // Basic redactor replacing sensitive tokens
-    const std::string token_prefix = "token=";
-    size_t pos = s.find(token_prefix);
-    if (pos != std::string::npos) {
-        size_t end = s.find_first_of(" &,\"\n", pos + token_prefix.length());
-        s.replace(pos + token_prefix.length(), 
-                  (end == std::string::npos ? s.length() : end) - (pos + token_prefix.length()), 
-                  "***REDACTED***");
-    }
-    return s;
-}
-
 const char* level_to_str(LogLevel lvl) noexcept {
     switch (lvl) {
         case LogLevel::kDebug: return "DEBUG";
@@ -45,7 +31,43 @@ const char* level_to_str(LogLevel lvl) noexcept {
     return "INFO";
 }
 
+std::string json_escape(std::string_view in) {
+    std::string out;
+    for (char c : in) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            default:
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    out += '?';
+                } else {
+                    out.push_back(c);
+                }
+        }
+    }
+    return out;
+}
+
 } // namespace
+
+std::string redact_secrets(std::string_view msg) {
+    std::string s(msg);
+    // Value after any of these keys is replaced up to the next delimiter.
+    for (std::string_view key : {"token=", "password=", "secret=", "Bearer "}) {
+        size_t pos = 0;
+        while ((pos = s.find(key, pos)) != std::string::npos) {
+            const size_t start = pos + key.size();
+            size_t end = s.find_first_of(" &,\"\n", start);
+            if (end == std::string::npos) {
+                end = s.size();
+            }
+            s.replace(start, end - start, "***REDACTED***");
+            pos = start + 14;
+        }
+    }
+    return s;
+}
 
 StructuredLogger& StructuredLogger::instance() {
     static StructuredLogger logger;
@@ -66,10 +88,10 @@ void StructuredLogger::log_event(
     if (json_format_) {
         std::cout << "{\"timestamp\":\"" << ts << "\","
                   << "\"level\":\"" << level_to_str(level) << "\","
-                  << "\"event\":\"" << event_name << "\","
-                  << "\"message\":\"" << safe_msg << "\"";
-        if (!session_id.empty()) std::cout << ",\"session_id\":\"" << session_id << "\"";
-        if (!task_id.empty()) std::cout << ",\"task_id\":\"" << task_id << "\"";
+                  << "\"event\":\"" << json_escape(event_name) << "\","
+                  << "\"message\":\"" << json_escape(safe_msg) << "\"";
+        if (!session_id.empty()) std::cout << ",\"session_id\":\"" << json_escape(session_id) << "\"";
+        if (!task_id.empty()) std::cout << ",\"task_id\":\"" << json_escape(task_id) << "\"";
         std::cout << "}\n";
     } else {
         std::cout << "[" << ts << "] [" << level_to_str(level) << "] "

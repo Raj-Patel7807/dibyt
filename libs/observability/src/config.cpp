@@ -1,5 +1,7 @@
 #include "dibyt/observability/config.hpp"
+#include <charconv>
 #include <cstdlib>
+#include <limits>
 
 namespace dibyt::observability {
 
@@ -22,6 +24,34 @@ std::optional<std::string> get_env_var(const char* name) {
     }
     return std::nullopt;
 #endif
+}
+
+// Parses a whole decimal string into T. Rejects empty input, signs, trailing
+// characters and values outside T's range, so a bad env value can never throw
+// or silently wrap.
+template <typename T>
+bool parse_unsigned(const std::string& text, T& out) {
+    unsigned long long value = 0;
+    const char* first = text.data();
+    const char* last = text.data() + text.size();
+    auto [ptr, ec] = std::from_chars(first, last, value);
+    if (text.empty() || ec != std::errc{} || ptr != last ||
+        value > std::numeric_limits<T>::max()) {
+        return false;
+    }
+    out = static_cast<T>(value);
+    return true;
+}
+
+template <typename T>
+void apply_env_number(const char* name, T& field, std::string* out_error) {
+    auto raw = get_env_var(name);
+    if (!raw) {
+        return;
+    }
+    if (!parse_unsigned(*raw, field) && out_error != nullptr && out_error->empty()) {
+        *out_error = std::string("Invalid numeric value for ") + name;
+    }
 }
 
 } // namespace
@@ -53,7 +83,8 @@ core::ErrorCode validate_config(const RuntimeConfig& cfg, std::string& out_error
 RuntimeConfig load_config_with_env(
     std::optional<std::string_view> data_bind,
     std::optional<uint16_t> data_port,
-    std::optional<uint32_t> workers
+    std::optional<uint32_t> workers,
+    std::string* out_error
 ) {
     RuntimeConfig cfg;
 
@@ -61,18 +92,10 @@ RuntimeConfig load_config_with_env(
     if (auto env_bind = get_env_var("DIBYT_DATA_BIND_ADDRESS")) {
         cfg.data_bind_address = *env_bind;
     }
-    if (auto env_port = get_env_var("DIBYT_DATA_PORT")) {
-        cfg.data_port = static_cast<uint16_t>(std::stoi(*env_port));
-    }
-    if (auto env_workers = get_env_var("DIBYT_DEFAULT_WORKERS")) {
-        cfg.default_workers = static_cast<uint32_t>(std::stoi(*env_workers));
-    }
-    if (auto env_chunk = get_env_var("DIBYT_CHUNK_SIZE_BYTES")) {
-        cfg.chunk_size_bytes = static_cast<uint32_t>(std::stoul(*env_chunk));
-    }
-    if (auto env_check = get_env_var("DIBYT_CHECKPOINT_INTERVAL_BYTES")) {
-        cfg.checkpoint_interval_bytes = static_cast<uint32_t>(std::stoul(*env_check));
-    }
+    apply_env_number("DIBYT_DATA_PORT", cfg.data_port, out_error);
+    apply_env_number("DIBYT_DEFAULT_WORKERS", cfg.default_workers, out_error);
+    apply_env_number("DIBYT_CHUNK_SIZE_BYTES", cfg.chunk_size_bytes, out_error);
+    apply_env_number("DIBYT_CHECKPOINT_INTERVAL_BYTES", cfg.checkpoint_interval_bytes, out_error);
 
     // 2. Explicit CLI flags override environment variables
     if (data_bind.has_value()) {
