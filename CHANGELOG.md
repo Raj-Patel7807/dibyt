@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Web dashboard (Phase 10): sign-in with token refresh; overview; devices (add with a one-time credential and link command, online state from heartbeats, revoke); collections with source availability, versions and unpublish; share links (expiry, download limit, view-only, login required, copy once, revoke); incoming and outgoing transfers with pause/resume/cancel/retry offered only for valid states, confirmed first, and shown as pending until the agent acknowledges; activity and security log; settings with the local agent panel. Loading, empty, error and offline states, mobile layout, keyboard and screen-reader basics. No publish or upload UI.
+- The cloud serves the built dashboard from memory on its own origin (`DASHBOARD_DIR`) with a strict CSP. Tests: dashboard `api.test.ts`, `pages.test.tsx`, `cloud.it.test.ts` against the real cloud (`npm run test:cloud`), cloud `dashboard.test.ts`.
 - Share links and recipient downloads (Phase 09): a static share page at `/share` (token in the URL fragment, strict CSP); public `shares/lookup` (name, totals, source status, link limits; no addresses or IDs) and `shares/redeem`, which gives a short-lived transfer grant. Shares have `scope` (`download`/`view`) and `require_login`. Revoke, unpublish, expiry and download limits end access.
 - The publisher agent checks each grant live with the cloud (`agent/grants/verify`) and limits that session to the granted collection. `advertise_endpoint` tells the cloud where receivers can reach the agent.
 - `dibyt fetch --share <link> --cloud <url> [--files a,dir/]`: downloads with no cloud account; the grant is saved for `dibyt resume`. Tests: cloud `shares.test.ts`, `test_share_access`, and a share section in `test_cloud_sync_e2e`.
@@ -48,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Detailed retrospective technical analysis of the academic coursework predecessor implementations (`docs/design/LEGACY_ANALYSIS.md`).
 
 ### Fixed
+- The cloud refused same-origin browser POSTs (browsers send `Origin` on them) unless the cloud's own address was in `ALLOWED_ORIGINS`, so the share page's lookup failed in a real browser.
 - `dibyt status` always printed "idle"; the dashboard pointed at an API nothing served. Both now use real data.
 - JSON output escapes names and paths (control characters become `\u00XX`).
 - A task was marked completed when its staged file reached full size, before the SHA-256 check and the move; a crash in between lost the file. Tasks now complete only after the file is in place.

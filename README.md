@@ -13,8 +13,8 @@ file contents.
 > **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
 > atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
 > Networked transfer with pause/resume, the local HTTP API, the cloud metadata API and agent-to-cloud
-> sync with remote commands are implemented. Share-link downloads and the full dashboard are **not
-> implemented yet**.
+> sync with remote commands, share-link downloads and the web dashboard are implemented. Data-plane
+> encryption and release packaging are **not implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -33,7 +33,7 @@ file contents.
 | `dibyt-server` data plane: token handshake, manifest serving, file chunks for published files only, limits, timeouts, graceful shutdown | Implemented |
 | Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
 | Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
-| Dashboard (`apps/dashboard`) | Preview page that reads `/api/v1/status` from the local API (URL set by `VITE_DIBYT_API_URL`); full dashboard is Phase 10 |
+| Web dashboard (`apps/dashboard`) | Implemented: served by the cloud on its own origin. Devices with online state, collections (no publish or upload: that stays in the CLI), share links, transfers with pause/resume/cancel/retry that show pending until the agent confirms, activity and security log, and a local agent panel |
 | Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
 | Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
 | Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. Data plane not yet encrypted |
@@ -75,7 +75,12 @@ npm --prefix apps/dashboard ci
 npm --prefix apps/dashboard run lint
 npm --prefix apps/dashboard run test
 npm --prefix apps/dashboard run build
+npm --prefix apps/dashboard run test:cloud   # builds, starts the real cloud + PostgreSQL (Docker), tests against it
 ```
+
+To use the dashboard, start the cloud with `DASHBOARD_DIR=apps/dashboard/dist` and open the cloud's
+address ([CLOUD.md](docs/operations/CLOUD.md)). For development, run the cloud and then
+`DIBYT_CLOUD_URL=http://127.0.0.1:8080 npm --prefix apps/dashboard run dev` (port 3000).
 
 ## CLI (current behavior)
 
@@ -135,9 +140,9 @@ docker compose up -d --build
 
 - `dibyt-server` works: the DFP/1 data plane on `127.0.0.1:9080` with the state database in the
   `dibyt_data` volume. Without `deploy/compose/tokens` it refuses to start.
-- `dibyt-dashboard` serves the preview page on `127.0.0.1:3000`. The container runs the server
-  with `DIBYT_DB_PATH`, so its local API is off; the page works against a `dibyt-server` started
-  from an agent home on the same machine.
+- `dibyt-dashboard` serves the dashboard build on `127.0.0.1:3000`. It needs the cloud API on the
+  same origin, which this compose file does not run yet (Phase 12); the cloud can serve the
+  dashboard itself with `DASHBOARD_DIR`.
 
 ## Server (current behavior)
 

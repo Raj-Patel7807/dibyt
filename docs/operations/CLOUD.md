@@ -33,12 +33,27 @@ migrations and exit: `node src/main.ts --migrate-only`. It stops cleanly on SIGT
 |---|---|---|
 | `DATABASE_URL` | required | PostgreSQL connection string |
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Listen address |
-| `ALLOWED_ORIGINS` | empty | Comma-separated browser origins allowed by CORS. Requests from any other origin get 403 |
+| `ALLOWED_ORIGINS` | empty | Comma-separated other browser origins allowed by CORS. The cloud's own origin (dashboard, share page) is always allowed. Requests from any other origin get 403 |
+| `DASHBOARD_DIR` | empty | Folder of the built dashboard (`apps/dashboard/dist`) to serve. Empty means API and share page only |
 | `TRUST_PROXY` | off | Set to `1` only behind your own proxy, so the client IP is read from `X-Forwarded-For` |
 | `AUTH_RATE_LIMIT` | `20` | Login, register and refresh requests per IP per minute |
 | `RATE_LIMIT` | `600` | Other requests per account or device per minute |
 | `EVENT_RETENTION_DAYS` | `90` | Events older than this are deleted |
 | `AUDIT_RETENTION_DAYS` | `365` | Audit rows older than this are deleted |
+
+## Web dashboard
+
+Build it once and let the cloud serve it on the same address as the API:
+
+```bash
+npm --prefix apps/dashboard ci && npm --prefix apps/dashboard run build
+DASHBOARD_DIR=apps/dashboard/dist DATABASE_URL=... npm --prefix apps/cloud start
+```
+
+The files are read into memory at start (restart the cloud after a new build). Any path without a file
+extension, such as `/transfers`, gets the dashboard page; `/api/...` never does. Pages are sent with a
+strict Content-Security-Policy. The browser keeps the refresh token in `sessionStorage`, so closing the
+tab signs out. Publishing and uploading are not possible from the dashboard: publishing stays in the CLI.
 
 ## API overview
 
