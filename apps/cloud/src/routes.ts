@@ -940,10 +940,22 @@ const PAGES = {
   css: readFileSync(new URL('share.css', PUBLIC_DIR), 'utf8'),
 };
 
+// Health for load balancers and container checks: "ok" only when the database answers.
+const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string })
+  .version;
+async function health(ctx: Context): Promise<Reply> {
+  try {
+    await ctx.db.query('SELECT 1');
+    return { status: 200, body: { status: 'ok', version: VERSION } };
+  } catch {
+    return { status: 503, body: { status: 'unavailable', version: VERSION } };
+  }
+}
+
 export function buildRouter(): Router {
   const r = new Router();
   const v1 = '/api/v1';
-  r.add('GET', '/health', 'none', async () => ({ status: 200, body: { status: 'ok' } }));
+  r.add('GET', '/health', 'none', health);
 
   r.add('POST', `${v1}/auth/register`, 'none', register, { limit: 'auth' });
   r.add('POST', `${v1}/auth/login`, 'none', login, { limit: 'auth' });

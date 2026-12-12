@@ -8,8 +8,9 @@ export type Queryable = pg.Pool | pg.PoolClient;
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/', import.meta.url));
 
-export function createPool(connectionString: string): Db {
-  return new pg.Pool({ connectionString, max: 10 });
+// A password given here replaces the one in the URL (DATABASE_PASSWORD_FILE).
+export function createPool(connectionString: string, password?: string): Db {
+  return new pg.Pool({ connectionString, max: 10, ...(password ? { password } : {}) });
 }
 
 export async function withTransaction<T>(db: Db, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {

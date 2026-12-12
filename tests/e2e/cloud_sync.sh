@@ -83,7 +83,7 @@ CLOUD_URL="http://127.0.0.1:$CLOUD_PORT"
 DATABASE_URL="${DIBYT_CLOUD_E2E_DATABASE_URL%/*}/$DB_NAME" PORT="$CLOUD_PORT" HOST=127.0.0.1 \
     node "$CLOUD_DIR/src/main.ts" > "$WORK/cloud.log" 2>&1 &
 CLOUD_PID=$!
-wait_for '200 {"status":"ok"}' 20 api GET /health
+wait_for '200 {"status":"ok"' 20 api GET /health
 
 read -r status body < <(api POST /api/v1/auth/register "" '{"email":"e2e@example.com","password":"a long e2e password"}')
 [[ "$status" == 201 ]] || fail "register: $status $body"

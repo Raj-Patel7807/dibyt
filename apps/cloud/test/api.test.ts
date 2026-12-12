@@ -264,6 +264,7 @@ describe('request handling', () => {
     assert.equal((await call(app, 'POST', '/api/v1/auth/login', { body: 'x'.repeat(70000) })).status, 413);
     assert.equal((await call(app, 'POST', '/api/v1/auth/login',
                              { body: '{}', headers: { 'Content-Type': 'text/plain' } })).status, 400);
+    assert.deepEqual((await call(app, 'GET', '/health')).body, { status: 'ok', version: '0.1.0' });
     const foreign = await call(app, 'GET', '/health', { headers: { Origin: 'https://evil.example' } });
     assert.equal(foreign.status, 403);
     const allowed = await call(app, 'GET', '/health', { headers: { Origin: 'https://app.dibyt.test' } });
