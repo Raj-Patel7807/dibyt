@@ -1,10 +1,12 @@
 #include "common/networking/tcp.hpp"
 #include <cstring>
 #include <iostream>
+#include <memory>
 
 #if defined(_MSC_VER)
     #pragma comment(lib, "ws2_32.lib")
 #elif !defined(_WIN32)
+    #include <netdb.h>
     #include <poll.h>
     #include <errno.h>
 #endif
@@ -221,22 +223,29 @@ core::ErrorCode TcpConnection::connect_to(
 ) {
     init_network_subsystem();
 
-    socket_handle_t fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd == kInvalidSocketHandle) {
-        return core::ErrorCode::kNetworkError;
+    // getaddrinfo accepts IP literals and host names (IPv4 and IPv6). Try each address in turn.
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    addrinfo* found = nullptr;
+    const std::string host_str(host);
+    const std::string port_str = std::to_string(port);
+    if (host_str.empty() || getaddrinfo(host_str.c_str(), port_str.c_str(), &hints, &found) != 0) {
+        return host_str.empty() ? core::ErrorCode::kInvalidArgument : core::ErrorCode::kNetworkError;
     }
+    const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(found, freeaddrinfo);
 
-    SocketHandle sock(fd);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    std::string host_str(host);
-    if (inet_pton(AF_INET, host_str.c_str(), &addr.sin_addr) <= 0) {
-        return core::ErrorCode::kInvalidArgument;
+    SocketHandle sock;
+    for (const addrinfo* ai = found; ai != nullptr; ai = ai->ai_next) {
+        SocketHandle candidate(socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
+        if (candidate.is_valid() &&
+            connect(candidate.get(), ai->ai_addr, static_cast<socklen_t>(ai->ai_addrlen)) == 0) {
+            sock = std::move(candidate);
+            break;
+        }
     }
-
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+    if (!sock.is_valid()) {
         return core::ErrorCode::kNetworkError;
     }
 

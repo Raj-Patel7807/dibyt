@@ -83,6 +83,9 @@ void StructuredLogger::log_event(
         if (!task_id.empty()) std::cout << " [task=" << task_id << "]";
         std::cout << "\n";
     }
+    // Daemons usually write to a file or a journal, where stdout is fully buffered.
+    // Flush each event so it is visible right away and not lost if the process is killed.
+    std::cout.flush();
 }
 
 MetricsRegistry& MetricsRegistry::instance() {
