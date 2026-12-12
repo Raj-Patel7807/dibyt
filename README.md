@@ -14,7 +14,7 @@ file contents.
 > atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
 > Networked transfer with pause/resume, the local HTTP API, the cloud metadata API and agent-to-cloud
 > sync with remote commands, share-link downloads and the web dashboard are implemented. Data-plane
-> encryption and release packaging are **not implemented yet**.
+> connections use TLS 1.3 with pinned certificates. Release packaging is **not implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -36,7 +36,7 @@ file contents.
 | Web dashboard (`apps/dashboard`) | Implemented: served by the cloud on its own origin. Devices with online state, collections (no publish or upload: that stays in the CLI), share links, transfers with pause/resume/cancel/retry that show pending until the agent confirms, activity and security log, and a local agent panel |
 | Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
 | Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
-| Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. Data plane not yet encrypted |
+| Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. The receiver pins the publisher's TLS certificate |
 | Share-link downloads | Not started |
 
 ## Repository layout
@@ -125,8 +125,9 @@ dibyt retry  --transfer trf_...               # resume, for a failed transfer on
 dibyt cancel --transfer trf_...
 ```
 
-`fetch` never replaces an existing file unless `--overwrite` is given. DFP/1 is not encrypted: use it on
-loopback, a private network, or a VPN. A paused, failed or killed download continues with
+`fetch` never replaces an existing file unless `--overwrite` is given. Downloads use TLS 1.3. For a server
+that is not on this machine, pass the fingerprint that `dibyt-server` prints at start:
+`--fingerprint sha256:<64 hex digits>` (share links carry it for you). A paused, failed or killed download continues with
 `dibyt resume`: staged bytes are kept only if their block hashes still match. `cancel` deletes partial
 files but keeps files that already finished. Share links are planned; see the
 [Endgame Plan](docs/ENDGAME-PLAN.md).
@@ -153,8 +154,9 @@ dibyt-server --db ~/.dibyt/state.db --token-file ~/.dibyt/tokens [--bind 127.0.0
 
 The server listens on loopback by default, refuses to start without a token, and stops cleanly on
 SIGINT/SIGTERM. Environment equivalents: `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_PORT`, `DIBYT_DB_PATH`,
-`DIBYT_TOKEN_FILE`. DFP/1 is unencrypted: binding to a non-loopback address prints a warning; use a
-private network or VPN. Clients handshake and request manifests as described in
+`DIBYT_TOKEN_FILE`. Every connection uses TLS 1.3: on first start the server creates a key and a
+self-signed certificate (`<home>/tls/`, or `tls/` next to `--db`) and prints its fingerprint. Builds
+without OpenSSL 3 can only listen on loopback. Clients handshake and request manifests as described in
 [PROTOCOL.md](docs/protocol/PROTOCOL.md); file download over the network arrives in the next phase.
 
 ## Architecture

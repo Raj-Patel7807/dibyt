@@ -9,7 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Data-plane encryption (Phase 11): every DFP/1 connection runs inside TLS 1.3 (OpenSSL 3). Each agent creates a P-256 key and a self-signed certificate on first start (`<home>/tls/`, owner-only key) and prints its fingerprint. Receivers pin it: `dibyt fetch --fingerprint` for self-hosted servers (not needed on loopback), or the fingerprint the cloud returns with a share grant. Tokens and grants are sent only after the pin matches. No plain-text mode; builds without OpenSSL 3 work on loopback only. Transfers store their pin (schema v3) for resume.
+- Cloud: agents report `data_fingerprint`; redeem returns `source_fingerprint` and refuses a publisher without one. The client address behind a proxy is the last `X-Forwarded-For` entry (the first one let a client dodge login limits). Rate-limit memory is bounded without resetting open windows. Header (15 s) and request (30 s) timeouts.
+- Receivers check free disk space before a transfer starts or resumes.
+- DFP/1 fuzzing: `test_protocol_fuzz` (every ctest, also under ASan + UBSan) and a libFuzzer target `fuzz_protocol` (`-DDIBYT_BUILD_FUZZERS=ON`). CI adds ASan + UBSan, cppcheck, `npm audit` and the real-cloud end-to-end test.
+- Dashboard dev tooling: vitest 5 and `npm audit fix` remove 14 advisories in dev and test dependencies.
+- Threat model re-reviewed with findings and residual risks (`docs/security/THREAT_MODEL.md` §4).
+
 ### Added
+- The dashboard's Devices page shows each device's data address and TLS fingerprint (with a copy button).
 - Web dashboard (Phase 10): sign-in with token refresh; overview; devices (add with a one-time credential and link command, online state from heartbeats, revoke); collections with source availability, versions and unpublish; share links (expiry, download limit, view-only, login required, copy once, revoke); incoming and outgoing transfers with pause/resume/cancel/retry offered only for valid states, confirmed first, and shown as pending until the agent acknowledges; activity and security log; settings with the local agent panel. Loading, empty, error and offline states, mobile layout, keyboard and screen-reader basics. No publish or upload UI.
 - The cloud serves the built dashboard from memory on its own origin (`DASHBOARD_DIR`) with a strict CSP. Tests: dashboard `api.test.ts`, `pages.test.tsx`, `cloud.it.test.ts` against the real cloud (`npm run test:cloud`), cloud `dashboard.test.ts`.
 - Share links and recipient downloads (Phase 09): a static share page at `/share` (token in the URL fragment, strict CSP); public `shares/lookup` (name, totals, source status, link limits; no addresses or IDs) and `shares/redeem`, which gives a short-lived transfer grant. Shares have `scope` (`download`/`view`) and `require_login`. Revoke, unpublish, expiry and download limits end access.

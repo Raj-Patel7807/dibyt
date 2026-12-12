@@ -35,7 +35,7 @@ migrations and exit: `node src/main.ts --migrate-only`. It stops cleanly on SIGT
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Listen address |
 | `ALLOWED_ORIGINS` | empty | Comma-separated other browser origins allowed by CORS. The cloud's own origin (dashboard, share page) is always allowed. Requests from any other origin get 403 |
 | `DASHBOARD_DIR` | empty | Folder of the built dashboard (`apps/dashboard/dist`) to serve. Empty means API and share page only |
-| `TRUST_PROXY` | off | Set to `1` only behind your own proxy, so the client IP is read from `X-Forwarded-For` |
+| `TRUST_PROXY` | off | Set to `1` only behind your own proxy (one proxy hop). The client IP is then the **last** `X-Forwarded-For` entry, the one your proxy added |
 | `AUTH_RATE_LIMIT` | `20` | Login, register and refresh requests per IP per minute |
 | `RATE_LIMIT` | `600` | Other requests per account or device per minute |
 | `EVENT_RETENTION_DAYS` | `90` | Events older than this are deleted |
@@ -101,7 +101,10 @@ To resume a download from a server, the agent needs that server's token:
 Redeeming a link gives a grant that lasts up to 24 hours. The publisher agent asks the cloud about the
 grant before every new session and serves only that collection. Revoking the share, unpublishing the
 collection or revoking the publisher device stops new sessions and resumes at once. A download that is
-already running finishes its current session. Data-plane traffic is not encrypted yet (U-002).
+already running finishes its current session. The download runs inside TLS 1.3: agents report the
+fingerprint of their data-plane certificate in the heartbeat, the redeem reply includes it, and the
+receiver refuses a publisher with another certificate. A publisher that has not reported one gets no
+grant (409).
 
 ## Security and privacy
 

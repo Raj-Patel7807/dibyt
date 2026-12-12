@@ -62,8 +62,11 @@ Command-line flags and environment variables (`DIBYT_DATA_PORT`, `DIBYT_DATA_BIN
 ## 4. Firewall
 
 - Open **only** the data port (default 9080/TCP) to the machines that should download, and
-  only if `data_bind` is not loopback. DFP/1 is **not encrypted**: use it on a trusted LAN or
-  through a VPN/SSH tunnel.
+  only if `data_bind` is not loopback. DFP/1 runs inside TLS 1.3. `dibyt-server` prints a line
+  `TLS fingerprint sha256:...` when it starts; receivers on other machines pass it with
+  `dibyt fetch ... --fingerprint sha256:...`, and a server with another certificate is refused.
+  The key and certificate are in `<home>/tls/` (the key is owner-only). Back them up with the home;
+  if you delete them, a new fingerprint is made and receivers need the new one.
 - Never open the API port. It listens on `127.0.0.1` only and refuses other addresses.
 
 ## 5. Local HTTP API

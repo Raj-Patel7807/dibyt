@@ -7,6 +7,16 @@
 
 ---
 
+## 0. Transport: TLS 1.3
+
+Every DFP/1 connection starts with a TLS 1.3 handshake (OpenSSL 3). Frames, tokens and file bytes travel
+only inside TLS. The server has a P-256 key and a self-signed certificate, created on first start
+(`<home>/tls/`, or `tls/` next to `--db`). The receiver does not use certificate authorities: it compares
+the SHA-256 of the server's certificate with the pin it was given (the cloud returns it with a share
+grant; self-hosted users pass `--fingerprint`). On a mismatch it closes the connection before sending
+the handshake. Loopback connections may skip the pin. There is no plain-text mode and nothing to
+negotiate. Builds without OpenSSL 3 skip TLS and may only use loopback addresses.
+
 ## 1. Frame Envelope Layout
 
 Every frame on the wire begins with an immutable, fixed 24-byte envelope header:
@@ -77,7 +87,7 @@ Implemented in `dibyt-server` today: `HANDSHAKE_*`, `MANIFEST_*`, `CHUNK_REQ` / 
 
 ## 4. Session Lifecycle (implemented)
 
-1. Client connects. The server allows `max_connections` concurrent sessions (default 16); an extra connection receives `ERROR_ABORT rate_limited` ("server busy") and is closed.
+1. Client connects and runs TLS (section 0). The server allows `max_connections` concurrent sessions (default 16); an extra connection is closed before TLS (a build without TLS sends `ERROR_ABORT rate_limited` first). A client that does not finish TLS within the handshake timeout is closed.
 2. The first frame must be `HANDSHAKE_REQ` within the handshake timeout (default 5 s) and at most **4 KiB** of payload. Anything else (wrong type, bad magic, CRC mismatch, oversize, malformed payload) gets an `ERROR_ABORT` and the connection is closed; a silent client is closed when the timeout expires.
 3. The server checks that `[min_version, max_version]` contains 1 (`protocol_violation` otherwise) and verifies the token in constant time (`unauthorized` otherwise). Tokens are never logged.
 4. The server replies `HANDSHAKE_RESP` with a new session ID.
@@ -140,4 +150,5 @@ Values are stable and must not be renumbered. Wire codes come from `contracts/v1
 | 6 | `security_violation` | 13 | `rate_limited` |
 | 7 | `source_mutated` | | |
 
-The protocol is unencrypted. Run it on loopback, a private network, or a VPN until TLS is added.
+Encryption and server identity come from TLS 1.3 with a pinned certificate (section 0). File integrity is
+also checked end to end with SHA-256.

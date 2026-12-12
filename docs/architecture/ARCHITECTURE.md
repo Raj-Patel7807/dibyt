@@ -77,7 +77,7 @@ agents work the same way, using locally issued tokens.
 **Data plane** (Dibyt framing protocol over TCP, [PROTOCOL.md](../protocol/PROTOCOL.md))
 - Handshake with token or grant, then manifest, task leases, chunks, and checkpoint acks.
 - Bounded frames (16 MiB), bounded workers, timeouts, and handling of partial reads and writes.
-- TLS for untrusted networks: U-002, Phase 11.
+- Always inside TLS 1.3; the receiver pins the publisher's certificate fingerprint (D-050..D-052).
 
 ## 4. Hybrid flow: share and download
 
