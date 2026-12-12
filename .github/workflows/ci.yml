@@ -30,8 +30,21 @@ jobs:
           echo "Clean."
 
   cpp:
-    name: C++ Build & Tests
+    name: C++ Build & Tests (with the real cloud end-to-end test)
     runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dibyt
+          POSTGRES_PASSWORD: dibyt-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dibyt"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +52,14 @@ jobs:
       - name: Install GCC 12 & CMake
         run: |
           sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Setup Node 24 (for the cloud end-to-end test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install cloud dependencies
+        run: npm --prefix apps/cloud ci
 
       - name: Configure
         run: |
@@ -52,10 +73,89 @@ jobs:
         run: cmake --build build
 
       - name: Test
+        env:
+          DIBYT_CLOUD_E2E_DATABASE_URL: postgres://dibyt:dibyt-ci-only@127.0.0.1:5432/postgres
         run: ctest --test-dir build --output-on-failure
 
       - name: Benchmark
         run: ./build/benchmark_runner
+
+  cpp-sanitizers:
+    name: C++ Tests with ASan + UBSan
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GCC 12 & CMake
+        run: |
+          sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-12 \
+            -DCMAKE_CXX_COMPILER=g++-12 \
+            -DDIBYT_BUILD_TESTS=ON \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_C_FLAGS=-fsanitize=address,undefined" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test (more fuzz inputs than the normal run)
+        env:
+          DIBYT_FUZZ_ITERATIONS: '300000'
+        run: ctest --test-dir build --output-on-failure
+
+  static-analysis:
+    name: Static Analysis & Dependency Audit
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: sudo apt-get install -y cppcheck
+
+      - name: cppcheck (warnings and portability)
+        run: |
+          cppcheck --std=c++20 --enable=warning,portability --inline-suppr --quiet --error-exitcode=1 \
+            -I src -I apps/api -I apps/client -DDIBYT_WITH_TLS=1 --suppress=missingIncludeSystem \
+            src apps/api apps/client apps/server
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: npm audit (cloud and dashboard, all dependencies)
+        run: |
+          npm --prefix apps/cloud audit --audit-level=moderate
+          npm --prefix apps/dashboard audit --audit-level=moderate
+
+  fuzz:
+    name: Protocol Fuzzing (libFuzzer, 2 minutes)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & CMake
+        run: sudo apt-get install -y cmake ninja-build clang-14 libssl-dev
+
+      - name: Build fuzz target
+        run: |
+          cmake -B build-fuzz -G Ninja -DCMAKE_C_COMPILER=clang-14 -DCMAKE_CXX_COMPILER=clang++-14 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDIBYT_BUILD_TESTS=OFF -DDIBYT_BUILD_FUZZERS=ON
+          cmake --build build-fuzz --target fuzz_protocol
+
+      - name: Fuzz DFP/1 decoders
+        run: |
+          mkdir -p corpus
+          ./build-fuzz/fuzz_protocol -max_total_time=120 -rss_limit_mb=1024 corpus
 
   dashboard:
     name: Dashboard (Lint / Test / Build)
@@ -131,7 +231,7 @@ jobs:
   containers:
     name: Docker Builds
     runs-on: ubuntu-22.04
-    needs: [audit, cpp, dashboard]
+    needs: [audit, cpp, cpp-sanitizers, static-analysis, dashboard]
 
     steps:
       - uses: actions/checkout@v4
