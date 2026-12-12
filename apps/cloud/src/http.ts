@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { Db } from './db.ts';
 import { tokenHash } from './secrets.ts';
+import type { StaticFile } from './static.ts';
 
 export const MAX_BODY_BYTES = 64 * 1024;
 
@@ -69,6 +70,8 @@ export interface ServerOptions {
   trustProxy: boolean;
   authLimitPerMinute: number;
   defaultLimitPerMinute: number;
+  // Built web dashboard, served for GET paths no API route matches (see static.ts).
+  dashboard?: (pathname: string) => StaticFile | null;
 }
 
 // Fixed one-minute windows per key. In memory: limits are per instance.
@@ -164,6 +167,14 @@ async function authenticate(db: Db, header: string | undefined, auth: Auth): Pro
   return { kind: 'device', accountId: rows[0].account_id, deviceId: rows[0].id };
 }
 
+function sameOrigin(origin: string, host: string | undefined): boolean {
+  try {
+    return host !== undefined && new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 function principalKey(p: Principal): string {
   return p.kind === 'account' ? p.accountId : p.deviceId;
 }
@@ -174,7 +185,7 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
   return http.createServer(async (req, res) => {
     const requestId = `req_${randomUUID()}`;
     const send = (status: number, body: unknown, extra: Record<string, string> = {}, contentType?: string) => {
-      const text = status === 204 ? '' : contentType ? String(body) : JSON.stringify(body);
+      const text = status === 204 ? '' : Buffer.isBuffer(body) ? body : contentType ? String(body) : JSON.stringify(body);
       res.writeHead(status, {
         'Content-Type': contentType ?? 'application/json',
         'Cache-Control': 'no-store',
@@ -188,9 +199,11 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
       res.end(text);
     };
 
+    // Browsers send Origin even for same-origin POSTs (the dashboard and the share page
+    // are served from here). Those are allowed; other sites must be in allowedOrigins.
     const origin = req.headers.origin;
     const cors: Record<string, string> = {};
-    if (origin) {
+    if (origin && !sameOrigin(origin, req.headers.host)) {
       if (!opts.allowedOrigins.includes(origin)) {
         send(403, errorBody('forbidden', 'origin not allowed', requestId));
         return;
@@ -213,6 +226,11 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
       const ip = forwarded || req.socket.remoteAddress || 'unknown';
 
       const found = router.match(req.method ?? '', url.pathname);
+      const page = found === null && req.method === 'GET' ? opts.dashboard?.(url.pathname) : null;
+      if (page) {
+        send(200, page.body, { ...PAGE_HEADERS, 'Cache-Control': page.cacheControl }, page.contentType);
+        return;
+      }
       if (found === null) throw notFound('endpoint');
       if (found === 'method') throw new ApiError(405, 'invalid_argument', 'method not allowed');
       const { route, params } = found;

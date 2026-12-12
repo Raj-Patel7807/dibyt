@@ -9,10 +9,12 @@
 //   AUTH_RATE_LIMIT       login/register/refresh attempts per IP per minute, default 20
 //   RATE_LIMIT            requests per caller per minute, default 600
 //   EVENT_RETENTION_DAYS  default 90;  AUDIT_RETENTION_DAYS default 365
+//   DASHBOARD_DIR         built web dashboard to serve (apps/dashboard/dist); unset = API only
 import { createPool, migrate } from './db.ts';
 import { createServer } from './http.ts';
 import { runRetention } from './retention.ts';
 import { buildRouter } from './routes.ts';
+import { loadDashboard } from './static.ts';
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
   const raw = process.env[name];
@@ -43,6 +45,7 @@ async function main(): Promise<void> {
     trustProxy: process.env.TRUST_PROXY === '1',
     authLimitPerMinute: envInt('AUTH_RATE_LIMIT', 20, 1, 100000),
     defaultLimitPerMinute: envInt('RATE_LIMIT', 600, 1, 1000000),
+    dashboard: process.env.DASHBOARD_DIR ? loadDashboard(process.env.DASHBOARD_DIR) : undefined,
   });
   const host = process.env.HOST ?? '127.0.0.1';
   const port = envInt('PORT', 8080, 1, 65535);
