@@ -282,7 +282,11 @@ core::ErrorCode publish_staged_file(const std::filesystem::path& staging_path,
 }
 
 core::ErrorCode ensure_free_space(const std::filesystem::path& folder, uint64_t needed) {
+    // Windows reports the drive's free space even for a folder that does not exist.
     std::error_code ec;
+    if (!std::filesystem::is_directory(folder, ec)) {
+        return core::ErrorCode::kStorageError;
+    }
     const auto info = std::filesystem::space(folder, ec);
     return !ec && info.available >= needed ? core::ErrorCode::kOk : core::ErrorCode::kStorageError;
 }

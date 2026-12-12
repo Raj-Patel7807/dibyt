@@ -27,12 +27,12 @@ std::string lower(std::string_view text) {
     return out;
 }
 
+#if defined(DIBYT_WITH_TLS)
 bool is_ip_literal(std::string_view host) {
     return host.find(':') != std::string_view::npos ||
            std::all_of(host.begin(), host.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; });
 }
 
-#if defined(DIBYT_WITH_TLS)
 struct SslCtxFree {
     void operator()(SSL_CTX* ctx) const noexcept { SSL_CTX_free(ctx); }
 };
