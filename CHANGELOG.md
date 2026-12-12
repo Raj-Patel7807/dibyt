@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Agent cloud sync (Phase 08): `dibyt cloud link|status|unlink`; `dibyt-server` long-polls the cloud over outbound HTTPS (OpenSSL, certificate and host checks, loopback-only plain HTTP), with backoff and a stop on a revoked credential. Collections are reported as totals only; transfers as versioned snapshots; activity events with per-device sequence numbers, queued while offline (bounded).
+- Remote commands: `POST /transfers/:id/commands` (pause, resume, cancel, retry), long-poll delivery to the receiving device only, redelivery, expiry, acknowledgement and completion states, audit. The agent never runs a command twice and refuses expired, misaddressed or not-applicable ones. Resume/retry run inside `dibyt-server` (`source_token_file` for server downloads).
+- Tests: `test_http_client` (URL rules, framing limits, TLS trust and host name), `test_cloud_sync` (fake cloud, real resume), cloud `commands.test.ts`, and `test_cloud_sync_e2e` (real agent, cloud and PostgreSQL).
 - Cloud control plane (Phase 07, `apps/cloud`): Node.js/TypeScript service with PostgreSQL. Accounts with scrypt passwords, short access tokens and rotating refresh tokens (reuse revokes the session); devices with one-time credentials, rotation, revocation and online state; collection metadata (totals only, unknown fields refused); shares with hashed tokens; transfer reports with state checks; event batches with de-duplication; audit log; `Idempotency-Key`; per-IP and per-account rate limits; retention job.
 - Cloud tests against a real PostgreSQL 16 (`test/run-with-postgres.sh` locally, `cloud` job in CI) and `docs/operations/CLOUD.md`.
 - Local mode (Phase 06): `dibyt init`, `config show|set`, `collections list|show`, `transfers list|show`, `retry`, and a real `status` (home, counts, data port and API reachability). `publish` records into the agent home by default; `--dest` is optional for transfer commands started from the same home.
@@ -57,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard ESLint no longer lints the `dist/` build output.
 
 ### Changed
+- Transfer reports to the cloud need a `version`; older versions are ignored and finished transfers never change (migration `002_commands.sql`).
+- `connect_to` resolves host names (IPv4 and IPv6). Log lines are flushed right away.
 - Repository layout: the ten `libs/*` libraries are one shared C++ library, `src/common` (with `manifest/`, `networking/`, `protocol/`, `security/`, `storage/`, `transfer/` folders), plus `src/server`; applications live in `apps/client`, `apps/server`, `apps/api` and `apps/dashboard`; tests in `tests/{common,client,server,api}`; the course project moved to `legacy/cn-project`. No behavior change.
 - Documentation baseline: added `docs/ENDGAME-PLAN.md` (verified inventory, baseline build/test results, phased plan) and `docs/decision.md` (product direction, decision register, open decisions).
 - README and production readiness checklist now reflect verified behavior; earlier claims of SQLite persistence, networked transfer, a running server, and completed sprints were removed.

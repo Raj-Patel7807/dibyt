@@ -12,8 +12,9 @@ file contents.
 
 > **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
 > atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
-> Networked transfer with pause/resume, the local HTTP API and the cloud metadata API are implemented.
-> Agent-to-cloud sync, share-link downloads and the full dashboard are **not implemented yet**.
+> Networked transfer with pause/resume, the local HTTP API, the cloud metadata API and agent-to-cloud
+> sync with remote commands are implemented. Share-link downloads and the full dashboard are **not
+> implemented yet**.
 > See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
 > [Decision Log](docs/decision.md) for product direction.
 
@@ -34,7 +35,8 @@ file contents.
 | Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
 | Dashboard (`apps/dashboard`) | Preview page that reads `/api/v1/status` from the local API (URL set by `VITE_DIBYT_API_URL`); full dashboard is Phase 10 |
 | Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
-| Remote commands, share-link downloads | Not started |
+| Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
+| Share-link downloads | Not started |
 
 ## Repository layout
 

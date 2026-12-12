@@ -22,6 +22,7 @@ dibyt-server                                # foreground; Ctrl+C or SIGTERM stop
 | `config` | Settings, one `key = value` per line |
 | `token` | A random 64-character access token. Owner-only permissions on Linux/macOS. Keep it secret. |
 | `dibyt.db` | SQLite database: published collections and where each transfer you started lives |
+| `cloud_credential` | Only after `dibyt cloud link`: the device credential (owner-only) |
 
 Running `dibyt init` again changes nothing. `publish` and `fetch` create the home if it is
 missing.
@@ -48,6 +49,8 @@ same agent home.
 | `data_port` | `9080` | Data plane (DFP/1 over TCP): file bytes |
 | `api_port` | `9081` | Local HTTP API, always on `127.0.0.1` only |
 | `api_origins` | `http://127.0.0.1:3000,http://localhost:3000` | Browser pages allowed to call the local API (exact origins, no `*`) |
+| `cloud_url`, `cloud_device_id`, `cloud_ca_file` | empty | Optional cloud link, set by `dibyt cloud link` ([CLOUD.md](CLOUD.md)). Empty means local mode only |
+| `source_token_file` | empty | Token file used when a cloud command resumes a download from a server |
 
 `dibyt-server` reads the settings when it starts; restart it after `dibyt config set`.
 Command-line flags and environment variables (`DIBYT_DATA_PORT`, `DIBYT_DATA_BIND_ADDRESS`,

@@ -49,11 +49,26 @@ All routes are under `/api/v1`. Errors use `{"error":{"code","message","request_
 | Who calls | Routes |
 |---|---|
 | Anyone | `POST auth/register`, `auth/login`, `auth/refresh`; `GET /health` |
-| Account (access token) | `auth/logout`, `me`, `devices` (create, list, get, rotate credentials, revoke), `collections` (list, get, unpublish, create share), `shares` (list, get, revoke), `transfers`, `events`, `audit` |
-| Device (device credential) | `agent/heartbeat`, `agent/collections` (register or update metadata, unpublish), `agent/transfers` (report state), `agent/events` (batch of up to 100) |
+| Account (access token) | `auth/logout`, `me`, `devices` (create, list, get, rotate credentials, revoke), `collections` (list, get, unpublish, create share), `shares` (list, get, revoke), `transfers` (list, get), `transfers/:id/commands` (create, list), `commands/:id`, `events`, `audit` |
+| Device (device credential) | `agent/heartbeat`, `agent/collections` (register or update metadata, unpublish), `agent/transfers` (report a versioned snapshot), `agent/events` (batch of up to 100), `agent/commands/poll` (long poll, up to 25 s), `agent/commands/:id/state` |
 
 An account token never works on an agent route, and a device credential never works on an account
 route. Anything owned by another account answers 404.
+
+## Linking an agent and remote commands
+
+1. Create a device on the website (`POST /api/v1/devices`). The credential is shown once.
+2. On the agent's machine, save the credential in a file and link:
+   `dibyt cloud link --url https://cloud.example.com --device dev_... --credential-file cred.txt`.
+   The link is checked with one heartbeat before anything is saved. Then restart `dibyt-server`.
+3. `dibyt-server` now connects out to the cloud (no inbound port). Check it with `dibyt cloud status`.
+
+Commands (`pause`, `resume`, `cancel`, `retry`) go to the device that receives the transfer.
+They start as `pending`, become `delivered` when the agent fetches them, and only become
+`acknowledged` and then `completed` (or `rejected`, `failed`, `expired`) when the agent says so.
+A command expires 10 minutes after it was created. Revoking a device expires its open commands.
+To resume a download from a server, the agent needs that server's token:
+`dibyt config set source_token_file <file>`.
 
 ## Security and privacy
 

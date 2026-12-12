@@ -87,6 +87,9 @@ Event       { id, type, device_id, sequence, occurred_at,
 
 - **Event ordering:** `sequence` is a per-device, strictly increasing integer. The cloud de-duplicates
   by `id` and orders by `(device_id, sequence)`.
+- **Transfer reports:** the receiving agent sends the whole transfer as a snapshot with a `version`
+  that only goes up. The cloud ignores a version it already has (late or repeated request) and
+  never changes a `completed` or `canceled` transfer (D-036).
 - **Event types:** `device.online`, `device.offline`, `collection.published`,
   `collection.unpublished`, `transfer.created`, `transfer.state_changed`, `transfer.progress`,
   `command.state_changed`.
@@ -160,8 +163,10 @@ Rules:
    arrived over its authenticated cloud session, and the transfer exists locally.
 4. **Applicability:** the agent checks the table above against its *local* transfer state. If the
    command no longer applies, the agent replies `rejected` with `conflict`.
-5. **Delivery:** the agent polls the cloud over outbound HTTPS (D-008). It reports state changes back
-   with a `command.state_changed` event.
+5. **Delivery:** the agent long-polls `POST /agent/commands/poll` over outbound HTTPS (D-008, D-033) and
+   reports each step with `POST /agent/commands/{id}/state`, one transition at a time. It also logs a
+   `command.state_changed` event. The cloud resends a delivered command that got no answer after 30 s;
+   the agent answers a repeat with its stored result and never runs it twice.
 6. **UI honesty:** the dashboard shows `pending` and `delivered` as *requested*, not done. It shows
    success only at `acknowledged` (accepted) or `completed` (done).
 
