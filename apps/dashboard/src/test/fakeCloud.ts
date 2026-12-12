@@ -16,6 +16,8 @@ export function device(over: Partial<Device> = {}): Device {
     online: true,
     created_at: NOW,
     revoked_at: null,
+    data_endpoint: '203.0.113.7:9080',
+    data_fingerprint: 'ab'.repeat(32),
     ...over,
   };
 }

@@ -29,6 +29,7 @@ export function Devices() {
                 <th scope="col">Status</th>
                 <th scope="col">Platform</th>
                 <th scope="col">Agent</th>
+                <th scope="col">Data address</th>
                 <th scope="col">Added</th>
                 <th scope="col"><span className="sr-only">Actions</span></th>
               </tr>
@@ -42,6 +43,15 @@ export function Devices() {
                   </td>
                   <td data-label="Platform">{d.platform}</td>
                   <td data-label="Agent">{d.agent_version}</td>
+                  <td data-label="Data address">
+                    {d.data_endpoint ?? 'Not set'}
+                    {d.data_fingerprint && (
+                      <div className="muted small">
+                        <code title={`sha256:${d.data_fingerprint}`}>TLS {d.data_fingerprint.slice(0, 12)}…</code>{' '}
+                        <CopyButton text={`sha256:${d.data_fingerprint}`} label="Copy fingerprint" />
+                      </div>
+                    )}
+                  </td>
                   <td data-label="Added">{dateTime(d.created_at)}</td>
                   <td>
                     {!d.revoked_at && (

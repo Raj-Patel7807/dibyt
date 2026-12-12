@@ -81,6 +81,18 @@ describe('overview and devices', () => {
     expect(await screen.findByText('Revoked')).toBeTruthy();
   });
 
+  it('shows the data address and the TLS fingerprint receivers pin', async () => {
+    cloud.devices[1] = device({ id: 'dev_01RECEIVER00000000000000000', name: 'laptop', data_endpoint: null,
+                                data_fingerprint: null });
+    await renderApp('/devices');
+    const rows = await screen.findAllByRole('row');
+    expect(within(rows[1]).getByText('203.0.113.7:9080', { exact: false })).toBeTruthy();
+    expect(within(rows[1]).getByTitle(`sha256:${'ab'.repeat(32)}`)).toBeTruthy();
+    expect(within(rows[1]).getByRole('button', { name: 'Copy fingerprint' })).toBeTruthy();
+    expect(within(rows[2]).getByText('Not set')).toBeTruthy();
+    expect(within(rows[2]).queryByRole('button', { name: 'Copy fingerprint' })).toBeNull();
+  });
+
   it('shows an error with a retry when the API fails', async () => {
     cloud.failing.add('/devices');
     await renderApp('/devices');

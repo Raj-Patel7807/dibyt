@@ -17,6 +17,9 @@ export interface Device {
   online: boolean;
   created_at: string;
   revoked_at: string | null;
+  data_endpoint: string | null;
+  // SHA-256 of the agent's data-plane TLS certificate; receivers pin it.
+  data_fingerprint: string | null;
 }
 
 export interface SourceStatus {
