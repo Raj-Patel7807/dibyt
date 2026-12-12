@@ -21,6 +21,7 @@
 #include "common/cloud_sync.hpp"
 #include "common/networking/http_client.hpp"
 #include "common/networking/tcp.hpp"
+#include "common/networking/tls.hpp"
 #include "common/version.hpp"
 #include "common/manifest/manifest.hpp"
 #include "common/storage/database.hpp"
@@ -430,6 +431,7 @@ struct ShareGrant {
     std::string collection_id;
     std::string collection_name;
     std::string token;
+    std::string fingerprint;
 };
 
 // Asks the cloud to turn a share link into a short-lived grant for a direct download
@@ -489,6 +491,12 @@ int redeem_share(const dibyt::cli::CommandOptions& opts, ShareGrant& out) {
     out.collection_id = text("collection_id");
     out.collection_name = text("collection_name");
     out.token = text("grant_token");
+    if (dibyt::networking::data_plane_tls_supported() &&
+        !dibyt::networking::parse_fingerprint(text("source_fingerprint"), out.fingerprint)) {
+        std::cerr << "Error: the publisher's agent has not reported a TLS fingerprint yet; ask the publisher "
+                     "to update and restart dibyt-server\n";
+        return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+    }
     const auto colon = std::min(endpoint.rfind(':'), endpoint.size());
     uint32_t port = 0;
     const char* end = endpoint.data() + endpoint.size();
@@ -708,6 +716,7 @@ int main(int argc, char* argv[]) {
             endpoint.host = shared ? grant.host : opts.host;
             endpoint.port = shared ? grant.port : opts.port;
             endpoint.token = token;
+            endpoint.fingerprint = shared ? grant.fingerprint : opts.fingerprint;
             if (shared && dibyt::home::write_secret(grant_file(opts.dest_dir), token) != dibyt::core::ErrorCode::kOk) {
                 std::cerr << "Warning: could not save the grant; 'dibyt resume' will need --token-file\n";
             }

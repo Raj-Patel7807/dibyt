@@ -36,6 +36,7 @@ struct SyncConfig {
     std::string credential;
     std::string source_token;       // resumes a download from a server; empty = only local copies
     std::string advertise_endpoint; // "host:port" receivers use to reach this agent's data plane; may be empty
+    std::string data_fingerprint;   // SHA-256 of the data plane's TLS certificate; receivers pin it
     uint32_t poll_wait_seconds{15}; // how long the cloud may hold a command poll open
     size_t max_outbox{1000};        // queued events kept while offline; the oldest are dropped first
     size_t max_jobs{4};             // downloads resumed by commands at the same time

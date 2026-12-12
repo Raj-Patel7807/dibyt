@@ -26,6 +26,7 @@
 #include "common/transfer/engine.hpp"
 #include "fake_http_server.hpp"
 #include "server/server.hpp"
+#include "tls_test.hpp"
 
 namespace fs = std::filesystem;
 namespace contract = dibyt::core::contract;
@@ -309,6 +310,7 @@ void test_resume_runs_download(Harness& h) {
     dibyt::server::ServerConfig server_config;
     server_config.authenticate = [](std::string_view token) { return token == kSourceToken; };
     server_config.port = 0;
+    server_config.tls = dibyt::test::server_tls(h.work / "tls");
     dibyt::server::DataPlaneServer server(server_db, server_config);
     check(server.start() == ErrorCode::kOk, "data-plane server");
 

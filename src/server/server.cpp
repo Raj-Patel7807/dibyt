@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "common/logger.hpp"
+#include "common/networking/http_client.hpp"
 #include "common/security/auth.hpp"
 
 namespace dibyt::server {
@@ -59,6 +60,14 @@ DataPlaneServer::~DataPlaneServer() {
 ErrorCode DataPlaneServer::start() {
     if (!config_.authenticate || config_.max_connections == 0) {
         return ErrorCode::kInvalidArgument; // fail closed: no auth hook, no server
+    }
+    // Fail closed: never serve a reachable address without encryption.
+    if (networking::data_plane_tls_supported() ? !config_.tls
+                                               : !networking::is_loopback_host(config_.bind_address)) {
+        log(LogLevel::kError, "server.start_failed",
+            networking::data_plane_tls_supported() ? "no TLS identity configured"
+                                                   : "this build has no TLS: bind to 127.0.0.1");
+        return ErrorCode::kInvalidArgument;
     }
     stopping_ = false;
     if (auto err = listener_.start(config_.bind_address, config_.port, config_.max_connections);
@@ -139,7 +148,9 @@ void DataPlaneServer::accept_loop() {
             active += session.done ? 0 : 1;
         }
         if (active >= config_.max_connections) {
-            send_error(conn, 0, ErrorCode::kRateLimited, "server busy");
+            if (!config_.tls) {
+                send_error(conn, 0, ErrorCode::kRateLimited, "server busy"); // with TLS: just close
+            }
             log(LogLevel::kWarn, "session.rejected", "connection limit reached");
             continue; // conn closes here
         }
@@ -175,6 +186,10 @@ bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& ou
     networking::SocketConfig socket_config;
     socket_config.timeout = config_.handshake_timeout;
     (void)conn.configure_options(socket_config);
+    if (config_.tls && conn.start_tls_server(*config_.tls) != ErrorCode::kOk) {
+        log(LogLevel::kWarn, "handshake.failed", "TLS handshake failed");
+        return false;
+    }
 
     Frame frame;
     auto err = conn.recv_frame(frame, kMaxHandshakeBytes);

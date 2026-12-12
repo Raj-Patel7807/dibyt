@@ -76,6 +76,12 @@ private:
     socket_handle_t handle_;
 };
 
+class TlsContext;
+struct TlsStream; // one TLS session (tls.cpp)
+struct TlsStreamDeleter {
+    void operator()(TlsStream* stream) const noexcept;
+};
+
 struct SocketConfig {
     bool tcp_nodelay{true};
     bool keepalive{true};
@@ -89,7 +95,17 @@ public:
     explicit TcpConnection(SocketHandle socket, const SocketConfig& config = {});
 
     [[nodiscard]] bool is_open() const noexcept { return socket_.is_valid(); }
-    void close() noexcept { socket_.close(); }
+    void close() noexcept {
+        tls_.reset(); // before the socket it uses
+        socket_.close();
+    }
+
+    // Runs a TLS handshake (tls.cpp). Afterwards every send and receive is encrypted.
+    [[nodiscard]] core::ErrorCode start_tls_server(const TlsContext& context);
+    // out_fingerprint is the server certificate's SHA-256 (hex); the caller must check it.
+    [[nodiscard]] core::ErrorCode start_tls_client(const TlsContext& context,
+                                                   std::string& out_fingerprint);
+    [[nodiscard]] bool is_encrypted() const noexcept { return tls_ != nullptr; }
 
     // Stream helpers: handle partial operations, EINTR, and timeouts
     [[nodiscard]] core::ErrorCode send_all(std::span<const uint8_t> data) noexcept;
@@ -120,7 +136,13 @@ public:
 private:
     SocketHandle socket_;
     SocketConfig config_;
+    std::unique_ptr<TlsStream, TlsStreamDeleter> tls_; // declared after socket_, so freed first
 };
+
+// Encrypted reads and writes (tls.cpp). out_read == 0 means the peer closed.
+[[nodiscard]] core::ErrorCode tls_send_all(TlsStream& stream, std::span<const uint8_t> data) noexcept;
+[[nodiscard]] core::ErrorCode tls_recv_some(TlsStream& stream, std::span<uint8_t> buffer,
+                                            size_t& out_read) noexcept;
 
 // Bounded TCP Server listener with admission control
 class TcpServer {

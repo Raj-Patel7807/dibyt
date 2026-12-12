@@ -36,6 +36,7 @@ struct CommandOptions {
     std::string device_id;      // cloud link: dev_... created on the website
     std::string credential_file; // cloud link: file holding the device credential (else DIBYT_DEVICE_CREDENTIAL)
     std::string ca_file;        // cloud link: extra trusted CA certificate (PEM)
+    std::string fingerprint;    // fetch --collection: pinned TLS fingerprint of the server
     std::string share;          // fetch: share link (https://.../share#dsh_...) or its token
     std::vector<std::string> files; // fetch: only these manifest paths ("dir/" = a folder)
     std::vector<std::string> args; // positional words after the command, e.g. "set data_port 9090"

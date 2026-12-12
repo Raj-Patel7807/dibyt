@@ -182,7 +182,8 @@ bool is_loopback(const std::string& address) {
 }
 
 bool start_cloud(const std::filesystem::path& home_root, const dibyt::home::HomeConfig& home_config,
-                 dibyt::storage::Database& db, std::unique_ptr<dibyt::cloud::CloudSync>& out, std::string& error) {
+                 const std::string& fingerprint, dibyt::storage::Database& db,
+                 std::unique_ptr<dibyt::cloud::CloudSync>& out, std::string& error) {
     dibyt::cloud::SyncConfig sync;
     if (dibyt::networking::parse_http_url(home_config.cloud_url, sync.url, error) != dibyt::core::ErrorCode::kOk) {
         return false;
@@ -203,6 +204,7 @@ bool start_cloud(const std::filesystem::path& home_root, const dibyt::home::Home
     }
     sync.device_id = home_config.cloud_device_id;
     sync.advertise_endpoint = home_config.advertise_endpoint;
+    sync.data_fingerprint = fingerprint;
     sync.http.ca_file = home_config.cloud_ca_file;
     // Shorter polls make shutdown faster (used by tests); the default suits normal use.
     if (const auto wait = env_or_empty("DIBYT_CLOUD_POLL_SECONDS"); !wait.empty() &&
@@ -290,9 +292,18 @@ int main(int argc, char* argv[]) {
     }
     config.authenticate = [&auth](std::string_view token) { return auth.authenticate_worker(token); };
 
-    if (!is_loopback(config.bind_address)) {
-        std::cerr << "Warning: listening on " << config.bind_address
-                  << "; DFP/1 traffic is not encrypted. Restrict access with a firewall or VPN.\n";
+    // TLS identity: the home's tls/ folder, or a tls/ folder next to an explicit database.
+    if (dibyt::networking::data_plane_tls_supported()) {
+        const auto tls_dir = use_home ? home_root / "tls" : std::filesystem::path(db_path).parent_path() / "tls";
+        if (dibyt::networking::TlsContext::load_or_create_server(tls_dir, config.tls, error) !=
+            dibyt::core::ErrorCode::kOk) {
+            std::cerr << "Error: " << error << "\n";
+            return 1;
+        }
+    } else if (!is_loopback(config.bind_address)) {
+        std::cerr << "Error: this build has no TLS (OpenSSL 3 was not found), so the data plane can only "
+                     "listen on 127.0.0.1\n";
+        return 1;
     }
 
     dibyt::storage::Database db;
@@ -311,7 +322,7 @@ int main(int argc, char* argv[]) {
     // Created before the data plane, which asks it to check download grants.
     std::unique_ptr<dibyt::cloud::CloudSync> cloud;
     if (use_home && !home_config.cloud_url.empty()) {
-        if (start_cloud(home_root, home_config, db, cloud, error)) {
+        if (start_cloud(home_root, home_config, config.tls ? config.tls->fingerprint() : "", db, cloud, error)) {
             config.authorize_grant = [&cloud](std::string_view token, std::string& out_collection) {
                 return cloud->verify_grant(token, out_collection);
             };
@@ -334,8 +345,12 @@ int main(int argc, char* argv[]) {
     std::signal(SIGTERM, on_signal);
     std::cout << dibyt::core::kProductName << " server v" << dibyt::core::kProductVersion
               << " listening on " << config.bind_address << ":" << server.port()
-              << " (db " << db_path << ")\n"
-              << std::flush;
+              << " (db " << db_path << ")\n";
+    if (config.tls) {
+        std::cout << "TLS fingerprint sha256:" << config.tls->fingerprint()
+                  << " (receivers pass it with --fingerprint)\n";
+    }
+    std::cout << std::flush;
 
     // Local HTTP API: loopback only, same tokens as the data plane.
     dibyt::api::ApiConfig api_config;

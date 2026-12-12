@@ -21,6 +21,9 @@ struct RemoteEndpoint {
     std::string host{"127.0.0.1"};
     uint16_t port{9080};
     std::string token; // secret: never log
+    // SHA-256 of the server's TLS certificate (lowercase hex). Required unless the host
+    // is loopback; a server showing another certificate is refused before the token is sent.
+    std::string fingerprint;
     std::chrono::milliseconds connect_timeout{5000};
     // Longest wait for one response; matches the server's default idle timeout.
     std::chrono::milliseconds io_timeout{30000};
@@ -46,6 +49,8 @@ public:
 
     // Message from the server's last ERROR_ABORT, for diagnostics.
     [[nodiscard]] const std::string& last_error_message() const noexcept { return last_error_; }
+    // The server certificate's fingerprint seen by the last open() (empty without TLS).
+    [[nodiscard]] const std::string& peer_fingerprint() const noexcept { return peer_fingerprint_; }
 
 private:
     [[nodiscard]] core::ErrorCode exchange(protocol::MessageType type, std::vector<uint8_t> payload,
@@ -55,6 +60,7 @@ private:
     networking::TcpConnection conn_;
     uint32_t next_request_id_{1};
     std::string last_error_;
+    std::string peer_fingerprint_;
 };
 
 struct ManifestLimits {

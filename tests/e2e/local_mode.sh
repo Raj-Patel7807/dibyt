@@ -115,10 +115,19 @@ http GET /api/v1/status "Host: 127.0.0.1" "Origin: http://localhost:3000" "Autho
 http POST /api/v1/collections "Host: 127.0.0.1" "Authorization: Bearer $TOKEN" | head -n 1 | grep -q " 405 " \
     || fail "api publish route must not exist"
 
-# 7. fetch from the self-hosted server; the transfer is listed afterwards.
+# 7. fetch from the self-hosted server over TLS; the transfer is listed afterwards.
+#    A wrong --fingerprint is refused before the token is sent.
+FP="$(sed -n 's/^TLS fingerprint sha256:\([0-9a-f]\{64\}\).*/\1/p' "$WORK/server.log")"
+[[ ${#FP} -eq 64 ]] || fail "server did not print its TLS fingerprint: $(cat "$WORK/server.log")"
+[[ "$(stat -c %a "$H/tls/server.key")" == "600" ]] || fail "TLS key mode is $(stat -c %a "$H/tls/server.key")"
+if "$DIBYT" fetch --collection "$COLLECTION" --dest "$WORK/wrong_pin" --port "$DATA_PORT" --token-file "$H/token" \
+        --fingerprint "$(printf '0%.0s' $(seq 1 64))" --home "$H" > "$WORK/pin.out" 2>&1; then
+    fail "a wrong TLS fingerprint must be refused"
+fi
+grep -q "does not match the expected fingerprint" "$WORK/pin.out" || fail "pin error: $(cat "$WORK/pin.out")"
 DEST="$WORK/received"
 "$DIBYT" fetch --collection "$COLLECTION" --dest "$DEST" --port "$DATA_PORT" --token-file "$H/token" \
-    --home "$H" --json > "$WORK/fetch.json" 2> "$WORK/fetch.log" || fail "fetch: $(cat "$WORK/fetch.log")"
+    --fingerprint "sha256:$FP" --home "$H" --json > "$WORK/fetch.json" 2> "$WORK/fetch.log" || fail "fetch: $(cat "$WORK/fetch.log")"
 cmp "$SRC/data.bin" "$DEST/data.bin" || fail "fetched file differs"
 ID="$(sed -n 's/.*"transfer_id": "\(trf_[0-9A-Z]*\)".*/\1/p' "$WORK/fetch.json")"
 [[ -n "$ID" ]] || fail "no transfer id: $(cat "$WORK/fetch.json")"

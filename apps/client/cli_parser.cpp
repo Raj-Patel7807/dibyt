@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <iomanip>
+#include "common/networking/tls.hpp"
 #include "common/version.hpp"
 
 namespace dibyt::cli {
@@ -83,6 +84,11 @@ ExitCode parse_arguments(
             out_opts.home = args[++i];
         } else if ((arg == "--url" || arg == "--cloud") && i + 1 < args.size()) {
             out_opts.cloud_url = args[++i];
+        } else if (arg == "--fingerprint" && i + 1 < args.size()) {
+            if (!networking::parse_fingerprint(args[++i], out_opts.fingerprint)) {
+                out_error_msg = "--fingerprint must be the server's SHA-256 fingerprint (64 hex digits)";
+                return ExitCode::kUsageError;
+            }
         } else if (arg == "--share" && i + 1 < args.size()) {
             out_opts.share = args[++i];
         } else if (arg == "--files" && i + 1 < args.size()) {
@@ -156,6 +162,9 @@ ExitCode parse_arguments(
         if (!out_opts.files.empty() && !out_opts.path.empty()) {
             return fail("--files works with --share or --collection, not with --path");
         }
+        if (!out_opts.fingerprint.empty() && out_opts.collection_id.empty()) {
+            return fail("--fingerprint works with --collection (share links carry their own)");
+        }
     } else if (cmd == "pause" || cmd == "resume" || cmd == "cancel" || cmd == "retry") {
         if (out_opts.transfer_id.empty()) {
             return fail("'" + cmd + "' needs --transfer <trf_id>");
@@ -205,7 +214,7 @@ void print_help(std::string_view subcommand) {
 
     if (subcommand == "fetch") {
         std::cout << "Usage: dibyt fetch --collection <col_id> --dest <dir> [--host <addr>] [--port <n>]\n"
-                  << "                   [--token-file <file>] [--workers <N>] [--overwrite] [--json]\n"
+                  << "                   [--fingerprint <sha256>] [--token-file <file>] [--workers <N>] [--overwrite] [--json]\n"
                   << "       dibyt fetch --share <link> --dest <dir> [--cloud <https://...>] [--files <a,dir/>]\n"
                   << "       dibyt fetch --path <src_dir> --dest <dir> [--workers <N>] [--overwrite] [--json]\n\n"
                   << "Download a published collection from a dibyt-server, or copy a local folder.\n"
@@ -220,6 +229,8 @@ void print_help(std::string_view subcommand) {
                   << "  --port <n>       Server port (default: 9080)\n"
                   << "  --token-file <f> File whose first line is the access token\n"
                   << "                   (default: the DIBYT_ACCESS_TOKEN environment variable)\n"
+                  << "  --fingerprint <sha256> The server's TLS fingerprint, printed by dibyt-server.\n"
+                  << "                   Required unless --host is 127.0.0.1\n"
                   << "  --path <dir>     Local source folder (copy instead of download)\n"
                   << "  --dest <dir>     Destination folder for verified files (required)\n"
                   << "  --workers <N>    Parallel workers, each with its own connection (default: 4, max: 32)\n"

@@ -89,6 +89,19 @@ int main() {
         dibyt::cli::CommandOptions share_and_collection;
         assert(parse({"dibyt", "fetch", "--share", "dsh_X", "--collection", "col_X", "--dest", "out"},
                      share_and_collection) == dibyt::cli::ExitCode::kUsageError);
+        // 5c. --fingerprint pins the server's TLS certificate (normalized to lowercase hex)
+        const std::string hex(64, 'a');
+        dibyt::cli::CommandOptions pinned;
+        assert(parse({"dibyt", "fetch", "--collection", "col_X", "--fingerprint", "SHA256:" + std::string(64, 'A'),
+                      "--dest", "out"},
+                     pinned) == dibyt::cli::ExitCode::kSuccess);
+        assert(pinned.fingerprint == hex);
+        dibyt::cli::CommandOptions short_pin;
+        assert(parse({"dibyt", "fetch", "--collection", "col_X", "--fingerprint", "abcd", "--dest", "out"},
+                     short_pin) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions pin_with_share;
+        assert(parse({"dibyt", "fetch", "--share", "dsh_X", "--fingerprint", hex, "--dest", "out"},
+                     pin_with_share) == dibyt::cli::ExitCode::kUsageError);
         dibyt::cli::CommandOptions files_with_path;
         assert(parse({"dibyt", "fetch", "--path", "src", "--files", "a", "--dest", "out"}, files_with_path) ==
                dibyt::cli::ExitCode::kUsageError);

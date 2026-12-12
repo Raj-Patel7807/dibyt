@@ -25,6 +25,7 @@
 #include "common/transfer/remote.hpp"
 #include "common/transfer/transfer_lock.hpp"
 #include "server/server.hpp"
+#include "tls_test.hpp"
 
 namespace fs = std::filesystem;
 using dibyt::core::ErrorCode;
@@ -141,6 +142,7 @@ struct Fixture {
         dibyt::server::ServerConfig config;
         config.port = fixed_port;
         config.authenticate = [](std::string_view token) { return token == kToken; };
+        config.tls = dibyt::test::server_tls(work / "tls");
         server = std::make_unique<dibyt::server::DataPlaneServer>(server_db, config);
         check(server->start() == ErrorCode::kOk, "server start");
         port = server->port();

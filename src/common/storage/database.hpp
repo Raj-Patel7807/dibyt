@@ -65,6 +65,7 @@ struct TransferRecord {
     uint64_t updated_at{0};
     std::string source;           // where bytes come from: "host:port" or a local folder
     std::string requested_action; // "", "pause" or "cancel" (set by another process)
+    std::string source_fingerprint; // pinned TLS certificate of a remote source ("" = none)
 };
 
 struct TaskRecord {
@@ -120,7 +121,7 @@ private:
 // Never stores file contents. Thread-safe: one connection guarded by a recursive mutex.
 class Database {
 public:
-    static constexpr uint32_t kLatestSchemaVersion = 2;
+    static constexpr uint32_t kLatestSchemaVersion = 3;
 
     Database() = default;
     ~Database() { close(); }

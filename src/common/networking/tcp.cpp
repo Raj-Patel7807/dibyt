@@ -81,6 +81,9 @@ core::ErrorCode TcpConnection::send_all(std::span<const uint8_t> data) noexcept 
     if (!socket_.is_valid()) {
         return core::ErrorCode::kNetworkError;
     }
+    if (tls_) {
+        return tls_send_all(*tls_, data);
+    }
     size_t total_sent = 0;
     const size_t length = data.size();
     socket_handle_t fd = socket_.get();
@@ -118,6 +121,16 @@ core::ErrorCode TcpConnection::recv_exact(std::span<uint8_t> buffer) noexcept {
     if (!socket_.is_valid()) {
         return core::ErrorCode::kNetworkError;
     }
+    if (tls_) {
+        for (size_t done = 0; done < buffer.size();) {
+            size_t got = 0;
+            if (tls_recv_some(*tls_, buffer.subspan(done), got) != core::ErrorCode::kOk || got == 0) {
+                return core::ErrorCode::kNetworkError; // error or EOF mid-stream
+            }
+            done += got;
+        }
+        return core::ErrorCode::kOk;
+    }
     size_t total_read = 0;
     const size_t length = buffer.size();
     socket_handle_t fd = socket_.get();
@@ -151,6 +164,9 @@ core::ErrorCode TcpConnection::recv_some(std::span<uint8_t> buffer, size_t& out_
     out_read = 0;
     if (!socket_.is_valid() || buffer.empty()) {
         return core::ErrorCode::kNetworkError;
+    }
+    if (tls_) {
+        return tls_recv_some(*tls_, buffer, out_read);
     }
     socket_handle_t fd = socket_.get();
     while (true) {

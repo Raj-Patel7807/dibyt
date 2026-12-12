@@ -244,6 +244,8 @@ ErrorCode TransferEngine::execute_remote_transfer(
 ) {
     last_remote_error_.clear();
     protocol::ManifestResponse response;
+    // Every worker session (and a later resume) must reach the server the first one saw.
+    RemoteEndpoint pinned = endpoint;
     {
         RemoteSession session;
         auto err = session.open(endpoint);
@@ -254,6 +256,7 @@ ErrorCode TransferEngine::execute_remote_transfer(
             last_remote_error_ = session.last_error_message();
             return err;
         }
+        pinned.fingerprint = session.peer_fingerprint();
     }
     if (auto err = validate_remote_manifest(response, ManifestLimits{}, out_manifest); err != ErrorCode::kOk) {
         last_remote_error_ = "the server sent an unsafe or invalid manifest";
@@ -269,10 +272,11 @@ ErrorCode TransferEngine::execute_remote_transfer(
     transfer.collection_id = response.collection_id;
     transfer.manifest_id = response.manifest_id;
     transfer.source = endpoint.host + ":" + std::to_string(endpoint.port);
+    transfer.source_fingerprint = pinned.fingerprint;
     std::mutex error_mutex;
     return start(std::move(transfer), destination_root, out_manifest,
-                 [&endpoint, &response, &error_mutex, this] {
-                     return std::make_unique<RemoteChunkSource>(endpoint, response.manifest_id,
+                 [&pinned, &response, &error_mutex, this] {
+                     return std::make_unique<RemoteChunkSource>(pinned, response.manifest_id,
                                                                 last_remote_error_, error_mutex);
                  });
 }
@@ -371,6 +375,7 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
             return ErrorCode::kInvalidArgument;
         }
         endpoint.token = token;
+        endpoint.fingerprint = record.source_fingerprint;
         protocol::ManifestResponse response;
         RemoteSession session;
         auto err = session.open(endpoint);

@@ -43,9 +43,10 @@ FetchContent_MakeAvailable(nlohmann_json)
 add_library(dibyt_json INTERFACE)
 target_include_directories(dibyt_json SYSTEM INTERFACE ${nlohmann_json_SOURCE_DIR}/single_include)
 
-# OpenSSL is optional: with it the agent can reach a cloud over https://. Without it
-# only loopback http:// works (local tests), and `dibyt cloud link` says so.
-find_package(OpenSSL)
+# OpenSSL 3 is optional: with it the agent reaches a cloud over https:// and encrypts
+# data-plane (DFP/1) connections with TLS 1.3. Without it only loopback connections
+# work (local tests), and the tools say so.
+find_package(OpenSSL 3.0)
 
 find_package(Threads REQUIRED)
 add_library(dibyt_sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
@@ -75,6 +76,7 @@ add_library(dibyt_common STATIC
     src/common/manifest/manifest.cpp
     src/common/networking/http_client.cpp
     src/common/networking/tcp.cpp
+    src/common/networking/tls.cpp
     src/common/protocol/codec.cpp
     src/common/protocol/messages.cpp
     src/common/security/auth.cpp
@@ -92,9 +94,9 @@ target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3
 if(OPENSSL_FOUND)
     target_link_libraries(dibyt_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     target_compile_definitions(dibyt_common PRIVATE DIBYT_WITH_TLS=1)
-    message(STATUS "Dibyt: TLS for cloud connections enabled (OpenSSL ${OPENSSL_VERSION})")
+    message(STATUS "Dibyt: TLS for cloud and data-plane connections enabled (OpenSSL ${OPENSSL_VERSION})")
 else()
-    message(STATUS "Dibyt: OpenSSL not found; cloud connections limited to loopback http://")
+    message(STATUS "Dibyt: OpenSSL 3 not found; cloud and data-plane connections limited to loopback")
 endif()
 if(WIN32)
     target_link_libraries(dibyt_common PUBLIC ws2_32)
@@ -129,6 +131,7 @@ if(DIBYT_BUILD_TESTS)
     function(dibyt_add_test name source)
         add_executable(${name} ${source})
         target_link_libraries(${name} PRIVATE ${ARGN})
+        target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
         dibyt_apply_warnings(${name})
         target_compile_options(${name} PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
         add_test(NAME ${name} COMMAND ${name})

@@ -4,6 +4,9 @@
 #include <cstring>
 #include <set>
 
+#include "common/networking/http_client.hpp"
+#include "common/networking/tls.hpp"
+#include "common/security/auth.hpp"
 #include "common/transfer/staging.hpp"
 
 namespace dibyt::transfer {
@@ -50,6 +53,16 @@ ErrorCode RemoteSession::open(const RemoteEndpoint& endpoint) {
     close();
     next_request_id_ = 1;
     last_error_.clear();
+    peer_fingerprint_.clear();
+    const bool loopback = networking::is_loopback_host(endpoint.host);
+    if (!networking::data_plane_tls_supported() && !loopback) {
+        last_error_ = "this build has no TLS; only 127.0.0.1 can be reached";
+        return ErrorCode::kSecurityViolation;
+    }
+    if (networking::data_plane_tls_supported() && endpoint.fingerprint.empty() && !loopback) {
+        last_error_ = "the server's TLS fingerprint is unknown (pass --fingerprint)";
+        return ErrorCode::kSecurityViolation;
+    }
     if (auto err = networking::TcpConnection::connect_to(endpoint.host, endpoint.port,
                                                          endpoint.connect_timeout, conn_);
         err != ErrorCode::kOk) {
@@ -60,6 +73,21 @@ ErrorCode RemoteSession::open(const RemoteEndpoint& endpoint) {
     if (auto err = conn_.configure_options(socket_config); err != ErrorCode::kOk) {
         close();
         return err;
+    }
+    if (networking::data_plane_tls_supported()) {
+        static const auto client_tls = networking::TlsContext::client();
+        if (!client_tls || conn_.start_tls_client(*client_tls, peer_fingerprint_) != ErrorCode::kOk) {
+            last_error_ = "TLS handshake with the server failed";
+            close();
+            return ErrorCode::kNetworkError;
+        }
+        // The pin is public, but a constant-time check costs nothing.
+        if (!endpoint.fingerprint.empty() &&
+            !security::constant_time_equals(peer_fingerprint_, endpoint.fingerprint)) {
+            last_error_ = "the server's TLS certificate does not match the expected fingerprint";
+            close();
+            return ErrorCode::kSecurityViolation;
+        }
     }
 
     protocol::HandshakeRequest req;

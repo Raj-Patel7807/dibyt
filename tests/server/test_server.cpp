@@ -17,6 +17,8 @@
 #include "common/protocol/messages.hpp"
 #include "server/server.hpp"
 #include "common/storage/database.hpp"
+#include "common/transfer/remote.hpp"
+#include "tls_test.hpp"
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -67,7 +69,7 @@ void seed(dibyt::storage::Database& db) {
 
 TcpConnection connect(uint16_t port) {
     TcpConnection conn;
-    check(TcpConnection::connect_to("127.0.0.1", port, 2000ms, conn) == ErrorCode::kOk, "connect");
+    check(dibyt::test::connect_client("127.0.0.1", port, 2000ms, conn) == ErrorCode::kOk, "connect");
     return conn;
 }
 
@@ -134,13 +136,20 @@ bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds lim
     return pred();
 }
 
+std::shared_ptr<dibyt::networking::TlsContext> g_tls;
+std::atomic<int> g_auth_calls{0};
+
 dibyt::server::ServerConfig base_config() {
     dibyt::server::ServerConfig cfg;
+    cfg.tls = g_tls;
     cfg.port = 0;
     cfg.max_connections = 8;
     cfg.handshake_timeout = 2000ms;
     cfg.idle_timeout = 5000ms;
-    cfg.authenticate = [](std::string_view token) { return token == kToken; };
+    cfg.authenticate = [](std::string_view token) {
+        g_auth_calls.fetch_add(1);
+        return token == kToken;
+    };
     return cfg;
 }
 
@@ -156,6 +165,8 @@ int main() {
     dibyt::storage::Database db;
     check(db.open(dir / "state.db") == ErrorCode::kOk, "open db");
     seed(db);
+    g_tls = dibyt::test::server_tls(dir / "tls");
+    check(g_tls != nullptr || !dibyt::networking::data_plane_tls_supported(), "TLS identity created");
 
     // Fail closed: no auth hook, no server.
     {
@@ -165,10 +176,58 @@ int main() {
         check(server.start() == ErrorCode::kInvalidArgument, "start without auth hook is refused");
     }
 
+    // Fail closed: a TLS build never serves without a TLS identity; a build without TLS
+    // never serves a reachable address.
+    {
+        auto cfg = base_config();
+        cfg.tls = nullptr;
+        cfg.bind_address = dibyt::networking::data_plane_tls_supported() ? "127.0.0.1" : "0.0.0.0";
+        dibyt::server::DataPlaneServer server(db, cfg);
+        check(server.start() == ErrorCode::kInvalidArgument, "start without encryption is refused");
+    }
+
     dibyt::server::DataPlaneServer server(db, base_config());
     check(server.start() == ErrorCode::kOk, "server start");
     const uint16_t port = server.port();
     check(port != 0, "bound port");
+
+    // 0. TLS: plain DFP/1 never reaches the token check, and a client refuses a server
+    //    whose certificate does not match its pin before it sends the token.
+    if (g_tls) {
+        const int calls_before = g_auth_calls.load();
+        TcpConnection plain;
+        check(TcpConnection::connect_to("127.0.0.1", port, 2000ms, plain) == ErrorCode::kOk, "plain connect");
+        check(plain.send_frame(handshake_frame(1, kToken)) == ErrorCode::kOk, "send plain handshake");
+        expect_closed(plain, "plain DFP/1 is closed by a TLS server");
+        check(g_auth_calls.load() == calls_before, "a plain-text token is never checked");
+
+        dibyt::transfer::RemoteEndpoint endpoint;
+        endpoint.port = port;
+        endpoint.token = kToken;
+        endpoint.fingerprint = std::string(64, 'a');
+        dibyt::transfer::RemoteSession session;
+        check(session.open(endpoint) == ErrorCode::kSecurityViolation, "wrong pin refused");
+        check(g_auth_calls.load() == calls_before, "token not sent to an unpinned server");
+        endpoint.fingerprint = g_tls->fingerprint();
+        check(session.open(endpoint) == ErrorCode::kOk, "matching pin accepted");
+        check(session.peer_fingerprint() == g_tls->fingerprint(), "peer fingerprint reported");
+        session.close();
+
+        endpoint.host = "192.0.2.1"; // TEST-NET: never contacted
+        endpoint.fingerprint.clear();
+        check(session.open(endpoint) == ErrorCode::kSecurityViolation, "no pin for a remote host: refused");
+
+        std::shared_ptr<dibyt::networking::TlsContext> again;
+        std::string error;
+        check(dibyt::networking::TlsContext::load_or_create_server(dir / "tls", again, error) == ErrorCode::kOk &&
+                  again->fingerprint() == g_tls->fingerprint(),
+              "the identity is kept across restarts");
+#if !defined(_WIN32)
+        const auto perms = fs::status(dir / "tls" / "server.key").permissions();
+        check((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
+              "the private key is owner-only");
+#endif
+    }
 
     // 1. Valid handshake, latest manifest, heartbeat, and not_found keeps the session.
     {
@@ -343,9 +402,15 @@ int main() {
         check(limited.start() == ErrorCode::kOk, "limited server start");
         TcpConnection a = open_session(limited.port());
         TcpConnection b = open_session(limited.port());
-        TcpConnection c = connect(limited.port());
-        expect_error(c, ErrorCode::kRateLimited, "connection over limit rejected");
-        expect_closed(c, "closed over limit");
+        if (g_tls) {
+            TcpConnection c;
+            check(dibyt::test::connect_client("127.0.0.1", limited.port(), 2000ms, c) != ErrorCode::kOk,
+                  "connection over limit closed before TLS");
+        } else {
+            TcpConnection c = connect(limited.port());
+            expect_error(c, ErrorCode::kRateLimited, "connection over limit rejected");
+            expect_closed(c, "closed over limit");
+        }
         a.close();
         check(wait_until([&] { return limited.active_sessions() == 1; }), "slot released");
         TcpConnection d = open_session(limited.port());
@@ -363,6 +428,9 @@ int main() {
         const auto t0 = std::chrono::steady_clock::now();
         TcpConnection silent = connect(timed.port());
         expect_closed(silent, "silent client closed by handshake timeout");
+        TcpConnection raw; // never starts TLS either
+        check(TcpConnection::connect_to("127.0.0.1", timed.port(), 2000ms, raw) == ErrorCode::kOk, "raw connect");
+        expect_closed(raw, "client silent before TLS closed by handshake timeout");
         check(std::chrono::steady_clock::now() - t0 < 3000ms, "handshake timeout is prompt");
 
         TcpConnection idle = open_session(timed.port());

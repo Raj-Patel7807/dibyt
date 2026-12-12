@@ -182,6 +182,11 @@ R="$WORK/receiver"
 "$DIBYT" fetch --home "$R" --share "$CLOUD_URL/share#$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_all" \
     > "$WORK/share1.out" 2>&1 || fail "share download: $(cat "$WORK/share1.out")"
 cmp "$SRC/big.bin" "$WORK/shared_all/big.bin" || fail "shared big file differs"
+# The receiver pinned the TLS certificate the publisher agent reported to the cloud.
+FP="$(sed -n 's/^TLS fingerprint sha256:\([0-9a-f]\{64\}\).*/\1/p' "$WORK/server.log")"
+read -r status body < <(api GET "/api/v1/devices/$DEVICE" "$ACCESS")
+[[ ${#FP} -eq 64 && "$(field "$body" data_fingerprint)" == "$FP" ]] \
+    || fail "the cloud should hold the publisher's TLS fingerprint ($FP): $body"
 cmp "$SRC/private-folder/secret-name.txt" "$WORK/shared_all/private-folder/secret-name.txt" || fail "shared small file differs"
 
 "$DIBYT" fetch --home "$R" --share "$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_some" --files private-folder/ \

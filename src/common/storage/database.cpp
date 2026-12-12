@@ -107,7 +107,13 @@ CREATE TABLE task_blocks (
 ) STRICT;
 )sql";
 
-constexpr std::array<Migration, 2> kMigrations{{{1, kMigrationV1}, {2, kMigrationV2}}};
+// v3 (Phase 11): the TLS fingerprint a remote transfer pinned, so a resume checks the same server.
+constexpr std::string_view kMigrationV3 = R"sql(
+ALTER TABLE transfers ADD COLUMN source_fingerprint TEXT NOT NULL DEFAULT ''
+    CHECK (source_fingerprint = '' OR length(source_fingerprint) = 64);
+)sql";
+
+constexpr std::array<Migration, 3> kMigrations{{{1, kMigrationV1}, {2, kMigrationV2}, {3, kMigrationV3}}};
 
 constexpr std::string_view kTaskColumns =
     "id, session_id, file_id, relative_path, total_size, durable_offset, status, "
@@ -115,7 +121,7 @@ constexpr std::string_view kTaskColumns =
 
 constexpr std::string_view kTransferColumns =
     "id, collection_id, manifest_id, destination, state, bytes_total, bytes_verified, "
-    "files_total, files_verified, error_code, created_at, updated_at, source, requested_action";
+    "files_total, files_verified, error_code, created_at, updated_at, source, requested_action, source_fingerprint";
 
 uint64_t now_epoch_sec() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -226,6 +232,7 @@ bool read_transfer(const Statement& s, TransferRecord& t) {
     t.updated_at = s.u64(11);
     t.source = s.text(12);
     t.requested_action = s.text(13);
+    t.source_fingerprint = s.text(14);
     return true;
 }
 
@@ -764,8 +771,8 @@ ErrorCode Database::insert_transfer(const TransferRecord& t) {
     const uint64_t now = now_epoch_sec();
     Statement s(db_, "INSERT INTO transfers (id, collection_id, manifest_id, destination, state, "
                      "bytes_total, bytes_verified, files_total, files_verified, error_code, "
-                     "created_at, updated_at, source) "
-                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)");
+                     "created_at, updated_at, source, source_fingerprint) "
+                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)");
     s.bind(1, t.id.value());
     s.bind(2, t.collection_id);
     s.bind(3, t.manifest_id);
@@ -779,6 +786,7 @@ ErrorCode Database::insert_transfer(const TransferRecord& t) {
     s.bind(11, t.created_at != 0 ? t.created_at : now);
     s.bind(12, now);
     s.bind(13, t.source);
+    s.bind(14, t.source_fingerprint);
     return run(s);
 }
 

@@ -122,6 +122,9 @@ ErrorCode CloudSync::heartbeat(std::string& error) {
     if (!config_.advertise_endpoint.empty()) {
         body["data_endpoint"] = config_.advertise_endpoint;
     }
+    if (!config_.data_fingerprint.empty()) {
+        body["data_fingerprint"] = config_.data_fingerprint;
+    }
     int status = 0;
     std::string response;
     if (auto err = call("POST", "/agent/heartbeat", body.dump(), 0, status, response, error); err != ErrorCode::kOk) {

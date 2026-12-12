@@ -15,6 +15,7 @@
 #include "common/error.hpp"
 #include "common/manifest/manifest.hpp"
 #include "common/networking/tcp.hpp"
+#include "common/networking/tls.hpp"
 #include "common/protocol/messages.hpp"
 #include "common/storage/database.hpp"
 
@@ -35,10 +36,13 @@ struct ServerConfig {
     // Optional: checks a token that is not a local access token (a cloud download grant).
     // On success it sets the one collection this session may read.
     std::function<bool(std::string_view token, std::string& out_collection_id)> authorize_grant;
+    // TLS identity. Required when the build has TLS: every connection is encrypted, and
+    // the token is sent only inside TLS. Builds without TLS may only bind to loopback.
+    std::shared_ptr<networking::TlsContext> tls;
 };
 
-// Data-plane TCP server: accepts bounded concurrent sessions, performs the DFP/1
-// handshake, serves collection manifests from local storage, and serves the bytes of
+// Data-plane TCP server: accepts bounded concurrent sessions, runs TLS and then the
+// DFP/1 handshake, serves collection manifests from local storage, and serves the bytes of
 // files listed in a published manifest (CHUNK_REQ -> DATA_CHUNK).
 class DataPlaneServer {
 public:

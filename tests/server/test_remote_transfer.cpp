@@ -20,6 +20,7 @@
 #include "common/transfer/engine.hpp"
 #include "common/transfer/remote.hpp"
 #include "server/server.hpp"
+#include "tls_test.hpp"
 
 namespace fs = std::filesystem;
 using dibyt::core::ErrorCode;
@@ -186,6 +187,7 @@ int main() {
     dibyt::server::ServerConfig config;
     config.port = 0;
     config.authenticate = [](std::string_view token) { return token == kToken; };
+    config.tls = dibyt::test::server_tls(work / "tls");
     dibyt::server::DataPlaneServer server(server_db, config);
     check(server.start() == ErrorCode::kOk, "server start");
     const uint16_t port = server.port();

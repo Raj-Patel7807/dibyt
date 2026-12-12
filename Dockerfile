@@ -51,7 +51,8 @@ COPY --from=builder /build/build/dibyt /usr/local/bin/dibyt
 USER dibyt:dibyt
 WORKDIR /var/lib/dibyt
 
-# Data plane (DFP/1 over TCP). There is no HTTP endpoint yet.
+# Data plane (DFP/1 inside TLS 1.3). The TLS key and certificate are created on first
+# start next to the database (data/tls/) and kept in the volume.
 EXPOSE 9080
 
 VOLUME ["/var/lib/dibyt"]

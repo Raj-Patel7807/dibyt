@@ -17,6 +17,7 @@
 #include "common/transfer/engine.hpp"
 #include "common/transfer/remote.hpp"
 #include "server/server.hpp"
+#include "tls_test.hpp"
 
 namespace fs = std::filesystem;
 namespace contract = dibyt::core::contract;
@@ -100,6 +101,7 @@ int main() {
         out_collection = a.collection_id;
         return true;
     };
+    config.tls = dibyt::test::server_tls(work / "tls");
     dibyt::server::DataPlaneServer server(server_db, config);
     check(server.start() == ErrorCode::kOk, "server start");
 
