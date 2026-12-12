@@ -2,7 +2,8 @@
 // routes, to the calling device), so an ID owned by someone else always reads as
 // "not found". Bodies are validated field by field; unknown fields are rejected, which
 // also keeps file contents and file lists out of the cloud.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type pg from 'pg';
 import type { Db, Queryable } from './db.ts';
 import { withTransaction } from './db.ts';
@@ -15,6 +16,8 @@ import { DUMMY_PASSWORD_HASH, hashPassword, newToken, tokenHash, verifyPassword 
 const ACCESS_TTL_MS = 15 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ONLINE_WINDOW_MS = 90 * 1000;
+const STALE_AFTER_MS = 24 * 60 * 60 * 1000; // a source not seen for a day is shown as stale
+const GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 const CONTRACT_VERSION = 1;
 
 const TRANSFER_STATES = ['queued', 'connecting', 'transferring', 'verifying', 'paused', 'completed', 'failed',
@@ -142,11 +145,32 @@ function deviceJson(r: Record<string, unknown>) {
   };
 }
 
+// Collections joined with their publishing device and current manifest version.
+const COLLECTION_SELECT = `SELECT t.*, d.name AS source_name, d.last_seen_at AS source_last_seen,
+    d.revoked_at AS source_revoked_at, d.data_endpoint AS source_endpoint, m.version AS current_version
+  FROM collections t JOIN devices d ON d.id = t.publisher_device_id
+  LEFT JOIN manifests m ON m.id = t.current_manifest_id`;
+
+// Where the files live and whether they can be fetched now. Never includes the address.
+function sourceStatus(r: Record<string, unknown>) {
+  const seen = r.source_last_seen instanceof Date ? r.source_last_seen.getTime() : null;
+  const revoked = r.source_revoked_at instanceof Date;
+  return {
+    device_id: r.publisher_device_id, device_name: r.source_name,
+    online: !revoked && seen !== null && Date.now() - seen <= ONLINE_WINDOW_MS,
+    last_seen_at: iso(r.source_last_seen),
+    stale: revoked || seen === null || Date.now() - seen > STALE_AFTER_MS,
+    reachable: !revoked && typeof r.source_endpoint === 'string' && r.source_endpoint.length > 0,
+  };
+}
+
 function collectionJson(r: Record<string, unknown>) {
   return {
-    id: r.id, name: r.name, publisher_device_id: r.publisher_device_id, current_manifest_id: r.current_manifest_id,
-    file_count: num(r.file_count), total_bytes: num(r.total_bytes), published_at: iso(r.published_at),
-    updated_at: iso(r.updated_at), unpublished_at: iso(r.unpublished_at),
+    id: r.id, name: r.name, owner_account_id: r.account_id, publisher_device_id: r.publisher_device_id,
+    current_manifest_id: r.current_manifest_id, version: r.current_version == null ? null : num(r.current_version),
+    file_count: num(r.file_count), total_bytes: num(r.total_bytes), published: r.unpublished_at === null,
+    published_at: iso(r.published_at), updated_at: iso(r.updated_at), unpublished_at: iso(r.unpublished_at),
+    source: sourceStatus(r),
   };
 }
 
@@ -154,7 +178,7 @@ function shareJson(r: Record<string, unknown>) {
   return {
     id: r.id, collection_id: r.collection_id, created_by: r.account_id, created_at: iso(r.created_at),
     expires_at: iso(r.expires_at), max_downloads: r.max_downloads ?? null, download_count: r.download_count,
-    revoked_at: iso(r.revoked_at),
+    scope: r.scope, require_login: r.require_login, revoked_at: iso(r.revoked_at),
   };
 }
 
@@ -413,7 +437,7 @@ async function registerCollection(ctx: Context): Promise<Reply> {
         [collectionId, name, manifestId, fileCount, totalBytes]);
     }
     await audit(client, ctx, created ? 'collection.published' : 'collection.updated', collectionId);
-    const { rows } = await client.query('SELECT * FROM collections WHERE id = $1', [collectionId]);
+    const { rows } = await client.query(`${COLLECTION_SELECT} WHERE t.id = $1`, [collectionId]);
     return { status: created ? 201 : 200, body: collectionJson(rows[0]) };
   });
 }
@@ -425,7 +449,8 @@ async function unpublish(ctx: Context, where: string, args: unknown[]): Promise<
   if (rows.length === 0) throw notFound('collection');
   await ctx.db.query('UPDATE shares SET revoked_at = now() WHERE collection_id = $1 AND revoked_at IS NULL', [rows[0].id]);
   await audit(ctx.db, ctx, 'collection.unpublished', rows[0].id);
-  return { status: 200, body: collectionJson(rows[0]) };
+  const full = await ctx.db.query(`${COLLECTION_SELECT} WHERE t.id = $1`, [rows[0].id]);
+  return { status: 200, body: collectionJson(full.rows[0]) };
 }
 
 async function agentUnpublish(ctx: Context): Promise<Reply> {
@@ -521,14 +546,14 @@ async function postEvents(ctx: Context): Promise<Reply> {
 
 async function listCollections(ctx: Context): Promise<Reply> {
   const p = account(ctx);
-  return listPage(ctx.db, 'SELECT t.* FROM collections t WHERE t.account_id = $1', [p.accountId],
+  return listPage(ctx.db, `${COLLECTION_SELECT} WHERE t.account_id = $1`, [p.accountId],
                   page(ctx, 'collection'), collectionJson);
 }
 
 async function getCollection(ctx: Context): Promise<Reply> {
   const p = account(ctx);
   const collectionId = id('collection', ctx.params[0], 'collection id');
-  const { rows } = await ctx.db.query('SELECT * FROM collections WHERE id = $1 AND account_id = $2',
+  const { rows } = await ctx.db.query(`${COLLECTION_SELECT} WHERE t.id = $1 AND t.account_id = $2`,
                                       [collectionId, p.accountId]);
   if (rows.length === 0) throw notFound('collection');
   const manifests = await ctx.db.query(
@@ -552,7 +577,13 @@ async function accountUnpublish(ctx: Context): Promise<Reply> {
 async function createShare(ctx: Context): Promise<Reply> {
   const p = account(ctx);
   const collectionId = id('collection', ctx.params[0], 'collection id');
-  only(ctx.body, ['expires_at', 'max_downloads']);
+  only(ctx.body, ['expires_at', 'max_downloads', 'scope', 'require_login']);
+  const scope = ctx.body.scope == null ? 'download' : text(ctx.body, 'scope', 1, 16);
+  if (scope !== 'view' && scope !== 'download') throw badRequest("scope must be 'view' or 'download'");
+  if (ctx.body.require_login != null && typeof ctx.body.require_login !== 'boolean') {
+    throw badRequest('require_login must be true or false');
+  }
+  const requireLogin = ctx.body.require_login === true;
   const expires = ctx.body.expires_at == null ? null : timestamp(ctx.body, 'expires_at');
   if (expires !== null && expires.getTime() <= Date.now()) throw badRequest('expires_at must be in the future');
   const maxDownloads = ctx.body.max_downloads == null ? null : int(ctx.body, 'max_downloads', 1, 1_000_000);
@@ -563,9 +594,9 @@ async function createShare(ctx: Context): Promise<Reply> {
   const shareId = newId('share');
   const token = newToken('dsh');
   const created = await ctx.db.query(
-    `INSERT INTO shares (id, collection_id, account_id, token_hash, expires_at, max_downloads)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-    [shareId, collectionId, p.accountId, tokenHash(token), expires, maxDownloads]);
+    `INSERT INTO shares (id, collection_id, account_id, token_hash, expires_at, max_downloads, scope, require_login)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+    [shareId, collectionId, p.accountId, tokenHash(token), expires, maxDownloads, scope, requireLogin]);
   await audit(ctx.db, ctx, 'share.created', shareId);
   // The link token is shown once; only its hash is stored.
   return { status: 201, body: { share: shareJson(created.rows[0]), token } };
@@ -780,6 +811,128 @@ async function reportCommandState(ctx: Context): Promise<Reply> {
   return { status: 200, body: commandJson(row) };
 }
 
+// ---------- share links (public) and download grants ----------
+
+const TOKEN_PATTERN = /^d(sh|gr)_[A-Za-z0-9_-]{43}$/;
+
+// Tokens travel in the body, never in the URL, so they do not end up in access logs.
+function bodyToken(body: Record<string, unknown>, prefix: 'dsh' | 'dgr'): string {
+  only(body, ['token']);
+  const token = text(body, 'token', 10, 200);
+  if (!TOKEN_PATTERN.test(token) || !token.startsWith(prefix)) throw notFound(prefix === 'dsh' ? 'share link' : 'grant');
+  return token;
+}
+
+async function findShare(db: Queryable, token: string, lock: boolean): Promise<Record<string, unknown>> {
+  const { rows } = await db.query(
+    `SELECT s.*, c.name, c.file_count, c.total_bytes, c.current_manifest_id, c.unpublished_at, c.publisher_device_id,
+            c.updated_at AS collection_updated_at, d.name AS source_name, d.last_seen_at AS source_last_seen,
+            d.revoked_at AS source_revoked_at, d.data_endpoint AS source_endpoint, m.version AS current_version
+     FROM shares s JOIN collections c ON c.id = s.collection_id JOIN devices d ON d.id = c.publisher_device_id
+     LEFT JOIN manifests m ON m.id = c.current_manifest_id
+     WHERE s.token_hash = $1 ${lock ? 'FOR UPDATE OF s' : ''}`,
+    [tokenHash(token)]);
+  if (rows.length === 0) throw notFound('share link');
+  return rows[0];
+}
+
+// Why a link can no longer be used, or null when it can.
+function shareUnavailable(s: Record<string, unknown>): string | null {
+  if (s.revoked_at) return 'this link was revoked';
+  if (s.unpublished_at) return 'the collection is no longer published';
+  if (s.source_revoked_at) return 'the publishing device was removed';
+  if (s.expires_at instanceof Date && s.expires_at.getTime() <= Date.now()) return 'this link has expired';
+  if (s.max_downloads != null && num(s.download_count) >= num(s.max_downloads)) return 'this link reached its download limit';
+  return null;
+}
+
+// What anyone holding the link may see: names, totals and availability. Never paths,
+// addresses, owner details or other secrets.
+async function lookupShare(ctx: Context): Promise<Reply> {
+  const s = await findShare(ctx.db, bodyToken(ctx.body, 'dsh'), false);
+  const reason = shareUnavailable(s);
+  if (reason) throw new ApiError(410, 'expired', reason);
+  const source = sourceStatus(s);
+  return {
+    status: 200,
+    body: {
+      collection: { name: s.name, version: s.current_version == null ? null : num(s.current_version),
+                    file_count: num(s.file_count), total_bytes: num(s.total_bytes),
+                    updated_at: iso(s.collection_updated_at) },
+      source: { device_name: source.device_name, online: source.online, last_seen_at: source.last_seen_at,
+                stale: source.stale, reachable: source.reachable },
+      share: { scope: s.scope, require_login: s.require_login, expires_at: iso(s.expires_at),
+               downloads_left: s.max_downloads == null ? null : num(s.max_downloads) - num(s.download_count) },
+    },
+  };
+}
+
+// A receiver agent turns a link into a short-lived grant for a direct download from
+// the publisher agent. The reply is the only place the publisher's address is given out.
+async function redeemShare(ctx: Context): Promise<Reply> {
+  const receiver = ctx.principal?.kind === 'device' ? ctx.principal : null;
+  const token = bodyToken(ctx.body, 'dsh');
+  return withTransaction(ctx.db, async (client) => {
+    const s = await findShare(client, token, true);
+    const reason = shareUnavailable(s);
+    if (reason) throw new ApiError(410, 'expired', reason);
+    if (s.scope !== 'download') throw new ApiError(403, 'forbidden', 'this link allows viewing only');
+    if (s.require_login && !receiver) {
+      throw new ApiError(401, 'unauthorized', 'this link needs a signed-in receiver; link your agent with dibyt cloud link');
+    }
+    const source = sourceStatus(s);
+    if (!source.online) throw conflict('the publisher is offline; try again when its Dibyt agent is running');
+    if (!source.reachable) throw conflict('the publisher has no reachable address (advertise_endpoint is not set)');
+    if (!s.current_manifest_id) throw conflict('nothing has been published in this collection yet');
+    await client.query('UPDATE shares SET download_count = download_count + 1 WHERE id = $1', [s.id]);
+    const grant = newToken('dgr');
+    const grantId = `grt_${randomBytes(16).toString('hex')}`;
+    const shareEnd = s.expires_at instanceof Date ? s.expires_at.getTime() : Infinity;
+    const expires = new Date(Math.min(Date.now() + GRANT_TTL_MS, shareEnd));
+    await client.query(
+      `INSERT INTO grants (id, share_id, collection_id, manifest_id, source_device_id, receiver_device_id, token_hash,
+         expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [grantId, s.id, s.collection_id, s.current_manifest_id, s.publisher_device_id, receiver?.deviceId ?? null,
+       tokenHash(grant), expires]);
+    await audit(client, ctx, 'share.redeemed', s.id as string, s.account_id as string);
+    return {
+      status: 201,
+      body: { grant_id: grantId, grant_token: grant, expires_at: expires.toISOString(), collection_id: s.collection_id,
+              manifest_id: s.current_manifest_id, collection_name: s.name, source_endpoint: s.source_endpoint },
+    };
+  });
+}
+
+// The publisher agent checks a token that a receiver presented on the data plane.
+async function verifyGrant(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  const token = bodyToken(ctx.body, 'dgr');
+  const { rows } = await ctx.db.query(
+    `SELECT g.*, s.revoked_at AS share_revoked_at, c.unpublished_at FROM grants g
+     JOIN shares s ON s.id = g.share_id JOIN collections c ON c.id = g.collection_id
+     WHERE g.token_hash = $1 AND g.source_device_id = $2`,
+    [tokenHash(token), d.deviceId]);
+  if (rows.length === 0) throw notFound('grant');
+  const g = rows[0];
+  if (g.share_revoked_at || g.unpublished_at || g.expires_at.getTime() <= Date.now()) {
+    throw new ApiError(410, 'expired', 'this grant is no longer valid');
+  }
+  await ctx.db.query('UPDATE grants SET last_used_at = now() WHERE id = $1', [g.id]);
+  return {
+    status: 200,
+    body: { grant_id: g.id, collection_id: g.collection_id, manifest_id: g.manifest_id, expires_at: iso(g.expires_at) },
+  };
+}
+
+// The share page and its script, read once at start. The token stays in the URL
+// fragment (#dsh_...), which browsers never send to the server.
+const PUBLIC_DIR = new URL('../public/', import.meta.url);
+const PAGES = {
+  html: readFileSync(new URL('share.html', PUBLIC_DIR), 'utf8'),
+  js: readFileSync(new URL('share.js', PUBLIC_DIR), 'utf8'),
+  css: readFileSync(new URL('share.css', PUBLIC_DIR), 'utf8'),
+};
+
 export function buildRouter(): Router {
   const r = new Router();
   const v1 = '/api/v1';
@@ -803,6 +956,13 @@ export function buildRouter(): Router {
   r.add('POST', `${v1}/agent/transfers`, 'device', reportTransfer, { idempotent: true });
   r.add('POST', `${v1}/agent/events`, 'device', postEvents);
   r.add('POST', `${v1}/agent/commands/poll`, 'device', pollCommands);
+  r.add('POST', `${v1}/agent/grants/verify`, 'device', verifyGrant);
+
+  r.add('POST', `${v1}/public/shares/lookup`, 'none', lookupShare, { limit: 'auth' });
+  r.add('POST', `${v1}/public/shares/redeem`, 'device-optional', redeemShare, { limit: 'auth' });
+  r.add('GET', '/share', 'none', async () => ({ status: 200, body: PAGES.html, contentType: 'text/html; charset=utf-8' }));
+  r.add('GET', '/share.js', 'none', async () => ({ status: 200, body: PAGES.js, contentType: 'text/javascript; charset=utf-8' }));
+  r.add('GET', '/share.css', 'none', async () => ({ status: 200, body: PAGES.css, contentType: 'text/css; charset=utf-8' }));
   r.add('POST', `${v1}/agent/commands/:id/state`, 'device', reportCommandState);
 
   r.add('GET', `${v1}/collections`, 'account', listCollections);

@@ -7,6 +7,15 @@ import { tokenHash } from './secrets.ts';
 
 export const MAX_BODY_BYTES = 64 * 1024;
 
+// Pages may run only scripts from this origin and talk only to this origin and to a
+// local agent; they cannot be framed by other sites.
+const PAGE_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
+    "connect-src 'self' http://127.0.0.1:9081; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'Referrer-Policy': 'no-referrer',
+};
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -38,9 +47,11 @@ export interface Context {
 export interface Reply {
   status: number;
   body: unknown;
+  contentType?: string; // set for pages and scripts: body is sent as text, not JSON
 }
 
-type Auth = 'none' | 'account' | 'device';
+// 'device-optional': a device credential is used when sent, but not required.
+type Auth = 'none' | 'account' | 'device' | 'device-optional';
 type Handler = (ctx: Context) => Promise<Reply>;
 
 interface Route {
@@ -162,10 +173,10 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
 
   return http.createServer(async (req, res) => {
     const requestId = `req_${randomUUID()}`;
-    const send = (status: number, body: unknown, extra: Record<string, string> = {}) => {
-      const text = status === 204 ? '' : JSON.stringify(body);
+    const send = (status: number, body: unknown, extra: Record<string, string> = {}, contentType?: string) => {
+      const text = status === 204 ? '' : contentType ? String(body) : JSON.stringify(body);
       res.writeHead(status, {
-        'Content-Type': 'application/json',
+        'Content-Type': contentType ?? 'application/json',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-Request-Id': requestId,
@@ -209,7 +220,10 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
       if (route.limit === 'auth' && !limiter.allow(`auth:${ip}`, opts.authLimitPerMinute)) {
         throw new ApiError(429, 'rate_limited', 'too many attempts; wait a minute');
       }
-      const principal = route.auth === 'none' ? null : await authenticate(opts.db, req.headers.authorization, route.auth);
+      const principal =
+        route.auth === 'none' || (route.auth === 'device-optional' && !req.headers.authorization)
+          ? null
+          : await authenticate(opts.db, req.headers.authorization, route.auth === 'account' ? 'account' : 'device');
       const limitKey = principal ? `p:${principalKey(principal)}` : `ip:${ip}`;
       if (!limiter.allow(limitKey, opts.defaultLimitPerMinute)) {
         throw new ApiError(429, 'rate_limited', 'too many requests; wait a minute');
@@ -240,7 +254,7 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
            ON CONFLICT (principal, key) DO NOTHING`,
           [principalKey(principal), idemKey, routeKey, reply.status, JSON.stringify(reply.body)]);
       }
-      send(reply.status, reply.body);
+      send(reply.status, reply.body, reply.contentType ? PAGE_HEADERS : {}, reply.contentType);
     } catch (err) {
       if (err instanceof ApiError) {
         send(err.status, errorBody(err.code, err.message, requestId));

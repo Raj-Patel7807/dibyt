@@ -33,7 +33,7 @@ export async function verifyPassword(password: string, stored: string): Promise<
 export const DUMMY_PASSWORD_HASH = `scrypt$${N}$${R}$${P}$${Buffer.alloc(16).toString('base64')}$${Buffer.alloc(32).toString('base64')}`;
 
 // prefix: dat (access), drt (refresh), ddc (device credential), dsh (share link).
-export function newToken(prefix: 'dat' | 'drt' | 'ddc' | 'dsh'): string {
+export function newToken(prefix: 'dat' | 'drt' | 'ddc' | 'dsh' | 'dgr'): string {
   return `${prefix}_${randomBytes(32).toString('base64url')}`;
 }
 
