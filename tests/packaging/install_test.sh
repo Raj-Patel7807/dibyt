@@ -41,7 +41,7 @@ bash "$SRC/tests/e2e/two_process_transfer.sh" /usr/bin/dibyt /usr/bin/dibyt-serv
 
 # The archive works on its own from any folder.
 mkdir -p /tmp/unpack && tar -xzf "$TAR" -C /tmp/unpack
-[ "$(/tmp/unpack/dibyt-"$VERSION"-linux-*/bin/dibyt-server --version)" = "Dibyt server v$VERSION" ] ||
+[ "$(/tmp/unpack/"${TAR%.tar.gz}"/bin/dibyt-server --version)" = "Dibyt server v$VERSION" ] ||
     fail "archive binary does not run"
 
 apt-get remove -y -qq dibyt > /dev/null

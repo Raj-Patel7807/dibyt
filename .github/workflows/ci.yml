@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,9 +24,32 @@ jobs:
 
       - name: Scan for exposed credentials
         run: |
-          ! git grep -i -E "BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY" -- ':!tmp'
-          ! git grep -i -E "password[[:space:]]*=[[:space:]]*['\"][^'\"]{6,}['\"]" -- ':!tmp' ':!tests'
+          # "! cmd" does not stop a bash script on its own, so each match fails explicitly.
+          if git grep -i -E "BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY" -- ':!tmp'; then exit 1; fi
+          if git grep -i -E "password[[:space:]]*=[[:space:]]*['\"][^'\"]{6,}['\"]" -- ':!tmp' ':!tests' ':!apps/*/test/*' ':!*.test.ts' ':!*.test.tsx'; then exit 1; fi
           echo "Clean."
+
+  lint:
+    name: Lint (shell scripts, workflow, Compose files, versions)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Same version everywhere
+        run: bash scripts/check-version.sh
+
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck --severity=warning
+
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+      - name: Compose files are valid
+        run: |
+          mkdir -p deploy/compose/secrets && echo ci > deploy/compose/secrets/postgres_password
+          docker compose -f docker-compose.yml config -q
+          docker compose -f deploy/compose/self-hosted.yml config -q
 
   cpp:
     name: C++ Build & Tests (with the real cloud end-to-end test)
@@ -123,7 +145,7 @@ jobs:
       - name: cppcheck (warnings and portability)
         run: |
           cppcheck --std=c++20 --enable=warning,portability --inline-suppr --quiet --error-exitcode=1 \
-            -I src -I apps/api -I apps/client -DDIBYT_WITH_TLS=1 --suppress=missingIncludeSystem \
+            -I src -I apps/api -I apps/client -DDIBYT_WITH_TLS=1 '-DDIBYT_VERSION="0.0.0"' --suppress=missingIncludeSystem \
             src apps/api apps/client apps/server
 
       - name: Setup Node 24
@@ -156,6 +178,57 @@ jobs:
         run: |
           mkdir -p corpus
           ./build-fuzz/fuzz_protocol -max_total_time=120 -rss_limit_mb=1024 corpus
+
+  windows-build:
+    name: Windows Build Check (MinGW-w64 cross compile, no TLS)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & CMake
+        run: sudo apt-get install -y cmake ninja-build g++-mingw-w64-x86-64-posix
+
+      - name: Build every target, tests included
+        run: |
+          cat > mingw.cmake <<'EOF'
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc-posix)
+          set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++-posix)
+          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+          EOF
+          cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/mingw.cmake" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win
+
+  package:
+    name: Linux Packages (reproducible build + clean install)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Build packages twice and compare
+        run: |
+          bash scripts/package-linux.sh dist
+          bash scripts/package-linux.sh dist-again
+          diff dist/SHA256SUMS dist-again/SHA256SUMS
+
+      - name: Clean install on Ubuntu 22.04 and Debian 12
+        run: |
+          for image in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$PWD:/src:ro" "$image" bash /src/tests/packaging/install_test.sh /src/dist
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/
+          retention-days: 14
 
   dashboard:
     name: Dashboard (Lint / Test / Build)
@@ -229,73 +302,66 @@ jobs:
         run: npm --prefix apps/cloud test
 
   containers:
-    name: Docker Builds
-    runs-on: ubuntu-22.04
-    needs: [audit, cpp, cpp-sanitizers, static-analysis, dashboard]
+    name: Docker Images & Compose Deployment Test
+    runs-on: ubuntu-24.04
+    needs: [audit, lint, cpp, cpp-sanitizers, static-analysis, dashboard, cloud]
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build server image
-        uses: docker/build-push-action@v5
         with:
-          context: .
-          file: Dockerfile
-          push: false
-          tags: dibyt-server:ci
+          fetch-depth: 0  # the upgrade test builds an older release
 
-      - name: Build dashboard image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: deploy/docker/Dockerfile.dashboard
-          push: false
-          tags: dibyt-dashboard:ci
+      - name: Build the self-hosted server image
+        run: docker build -q -t dibyt-server:ci -f Dockerfile .
+
+      - name: Cloud stack - install, restart, backup/restore, upgrade/rollback
+        run: bash tests/deploy/compose_test.sh
 
   release:
     name: Release (tags only)
     runs-on: ubuntu-22.04
-    needs: [containers]
+    needs: [containers, package, windows-build, fuzz]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write       # create the GitHub release
+      packages: write       # push images to ghcr.io
+      id-token: write       # keyless signing of the build provenance
+      attestations: write
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GCC 12 & CMake
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+      - name: Tag matches the version in the sources
+        run: bash scripts/check-version.sh "$GITHUB_REF_NAME"
 
-      - name: Build release binaries
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=gcc-12 \
-            -DCMAKE_CXX_COMPILER=g++-12 \
-            -DDIBYT_BUILD_TESTS=OFF
-          cmake --build build --target dibyt-server dibyt
+      - name: Install build tools
+        run: sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
 
-      - name: Package & checksum
+      - name: Build packages
+        run: bash scripts/package-linux.sh dist
+
+      - name: Sign build provenance (Sigstore, verify with `gh attestation verify`)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/dibyt*'
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images
         run: |
-          mkdir -p release-dist/bin
-          cp build/dibyt-server release-dist/bin/
-          cp build/dibyt release-dist/bin/
-          cp LICENSE NOTICE README.md release-dist/
-          ARCH=$(uname -m)
-          TAG_NAME=${GITHUB_REF#refs/tags/}
-          ARCHIVE_NAME="dibyt-${TAG_NAME}-linux-${ARCH}.tar.gz"
-          tar -czf "${ARCHIVE_NAME}" -C release-dist .
-          sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
-          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> $GITHUB_ENV
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          version="${GITHUB_REF_NAME#v}"
+          docker build -t "$repo/dibyt-server:$version" -f Dockerfile .
+          docker build -t "$repo/dibyt-cloud:$version" -f deploy/docker/Dockerfile.cloud .
+          docker build -t "$repo/dibyt-web:$version" -f deploy/docker/Dockerfile.dashboard .
+          for image in server cloud web; do docker push "$repo/dibyt-$image:$version"; done
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ env.ARCHIVE_NAME }}
-            ${{ env.ARCHIVE_NAME }}.sha256
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/*
