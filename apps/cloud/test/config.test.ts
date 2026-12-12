@@ -52,6 +52,15 @@ test('secrets are read from files', () => {
   assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, DATABASE_PASSWORD_FILE: path.join(dir, 'empty') }), /is empty/);
 });
 
+test('a password from a file is used for the connection', async () => {
+  const db = createPool(URL_OK, 'p@ss/word');
+  try {
+    assert.equal(new URL(db.options.connectionString!).password, encodeURIComponent('p@ss/word'));
+  } finally {
+    await db.end();
+  }
+});
+
 test('health reports 503 when the database does not answer', async () => {
   const db = createPool('postgres://nobody@127.0.0.1:1/none');
   const server = createServer(buildRouter(), { db, allowedOrigins: [], trustProxy: false,

@@ -8,9 +8,15 @@ export type Queryable = pg.Pool | pg.PoolClient;
 
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/', import.meta.url));
 
-// A password given here replaces the one in the URL (DATABASE_PASSWORD_FILE).
+// A password given here replaces the one in the URL (DATABASE_PASSWORD_FILE). It goes into
+// the URL because pg lets the URL's (missing) password win over a separate option.
 export function createPool(connectionString: string, password?: string): Db {
-  return new pg.Pool({ connectionString, max: 10, ...(password ? { password } : {}) });
+  if (password) {
+    const url = new URL(connectionString);
+    url.password = encodeURIComponent(password);
+    connectionString = url.toString();
+  }
+  return new pg.Pool({ connectionString, max: 10 });
 }
 
 export async function withTransaction<T>(db: Db, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
