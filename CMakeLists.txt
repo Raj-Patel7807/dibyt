@@ -13,6 +13,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(DIBYT_BUILD_TESTS "Build Dibyt tests and the benchmark" ON)
 option(DIBYT_BUILD_FUZZERS "Build the libFuzzer targets (Clang only)" OFF)
+option(DIBYT_REQUIRE_TLS "Stop with an error when OpenSSL 3 is missing (release builds)" OFF)
+# Release packages set this to "" so the binaries report the plain version (e.g. 0.1.0).
+set(DIBYT_VERSION_SUFFIX "-dev" CACHE STRING "Text added after the project version")
+set(DIBYT_VERSION "${PROJECT_VERSION}${DIBYT_VERSION_SUFFIX}")
 if(DIBYT_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "DIBYT_BUILD_FUZZERS needs Clang (libFuzzer)")
@@ -55,7 +59,11 @@ target_include_directories(dibyt_json SYSTEM INTERFACE ${nlohmann_json_SOURCE_DI
 # OpenSSL 3 is optional: with it the agent reaches a cloud over https:// and encrypts
 # data-plane (DFP/1) connections with TLS 1.3. Without it only loopback connections
 # work (local tests), and the tools say so.
-find_package(OpenSSL 3.0)
+if(DIBYT_REQUIRE_TLS)
+    find_package(OpenSSL 3.0 REQUIRED)
+else()
+    find_package(OpenSSL 3.0)
+endif()
 
 find_package(Threads REQUIRED)
 add_library(dibyt_sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
@@ -99,6 +107,7 @@ add_library(dibyt_common STATIC
     src/common/transfer/transfer_lock.cpp
 )
 target_include_directories(dibyt_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(dibyt_common PUBLIC DIBYT_VERSION="${DIBYT_VERSION}")
 target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3 dibyt_json)
 if(OPENSSL_FOUND)
     target_link_libraries(dibyt_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -132,6 +141,14 @@ dibyt_apply_warnings(dibyt)
 add_executable(dibyt-server apps/server/main.cpp)
 target_link_libraries(dibyt-server PRIVATE dibyt_server dibyt_api)
 dibyt_apply_warnings(dibyt-server)
+
+# `cmake --install` layout, used by scripts/package-linux.sh for the release archives.
+include(GNUInstallDirs)
+install(TARGETS dibyt dibyt-server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/dibyt)
+install(FILES deploy/systemd/dibyt.service deploy/compose/config/dibyt.env
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/dibyt)
 
 if(DIBYT_BUILD_TESTS)
     enable_testing()
