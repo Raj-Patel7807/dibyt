@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdint>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -142,6 +143,11 @@ int main() {
         std::filesystem::remove_all(outside);
     }
 #endif
+
+    // 9. Disk space is checked before a transfer starts.
+    assert(dibyt::transfer::ensure_free_space(test_dest_root, 1) == dibyt::core::ErrorCode::kOk);
+    assert(dibyt::transfer::ensure_free_space(test_dest_root, UINT64_MAX) == dibyt::core::ErrorCode::kStorageError);
+    assert(dibyt::transfer::ensure_free_space(test_dest_root / "missing", 1) == dibyt::core::ErrorCode::kStorageError);
 
     // Cleanup
     std::filesystem::remove_all(test_dest_root);

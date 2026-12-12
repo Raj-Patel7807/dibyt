@@ -23,6 +23,10 @@ enum class OverwritePolicy {
 // Checks that `relative_path` is a safe target inside `destination_root`: canonical,
 // not in the staging folder, inside the destination after resolving symlinks, and
 // (with kDisallow) not already present. Errors: kSecurityViolation, kConflict.
+// Fails with kStorageError when the folder's disk has less than `needed` bytes free,
+// so a transfer stops before it starts instead of filling the disk half way.
+[[nodiscard]] core::ErrorCode ensure_free_space(const std::filesystem::path& folder, uint64_t needed);
+
 [[nodiscard]] core::ErrorCode check_destination(const std::filesystem::path& destination_root,
                                                 std::string_view relative_path, OverwritePolicy policy,
                                                 std::filesystem::path& out_final_path);

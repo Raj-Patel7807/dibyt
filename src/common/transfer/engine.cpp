@@ -284,6 +284,12 @@ ErrorCode TransferEngine::start(storage::TransferRecord transfer, const std::fil
     if (manifest.files.empty()) {
         return ErrorCode::kOk;
     }
+    std::error_code dir_ec;
+    std::filesystem::create_directories(destination_root, dir_ec);
+    if (ensure_free_space(destination_root, manifest.total_size_bytes) != ErrorCode::kOk) {
+        last_remote_error_ = "not enough free disk space in " + destination_root.string();
+        return ErrorCode::kStorageError;
+    }
 
     namespace contract = core::contract;
 
@@ -417,11 +423,17 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
     if (tasks.size() != out_manifest.files.size()) {
         return ErrorCode::kSourceMutated;
     }
+    uint64_t still_needed = 0;
     for (const auto& task : tasks) {
         const auto it = sizes.find(task.relative_path);
         if (it == sizes.end() || it->second != task.total_size) {
             return ErrorCode::kSourceMutated;
         }
+        still_needed += task.total_size - task.durable_offset;
+    }
+    if (ensure_free_space(destination_root, still_needed) != ErrorCode::kOk) {
+        last_remote_error_ = "not enough free disk space in " + destination_root.string();
+        return ErrorCode::kStorageError;
     }
 
     // 2. Re-check finished work instead of trusting the records.

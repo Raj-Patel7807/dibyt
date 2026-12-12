@@ -7,7 +7,8 @@
 #   3. The sender (`dibyt-server`) is killed with SIGKILL mid-transfer; after it
 #      restarts on the same port, `dibyt resume` finishes the transfer.
 #   4. Disk full (only when DIBYT_E2E_SMALL_DIR points at a small filesystem):
-#      fetch fails with a storage error and publishes nothing.
+#      fetch fails with a storage error (the free-space check runs before any write)
+#      and publishes nothing.
 # Usage: crash_resume.sh <path/to/dibyt> <path/to/dibyt-server>
 set -euo pipefail
 
