@@ -81,6 +81,14 @@ ExitCode parse_arguments(
             out_opts.token_file = args[++i];
         } else if (arg == "--home" && i + 1 < args.size()) {
             out_opts.home = args[++i];
+        } else if (arg == "--url" && i + 1 < args.size()) {
+            out_opts.cloud_url = args[++i];
+        } else if (arg == "--device" && i + 1 < args.size()) {
+            out_opts.device_id = args[++i];
+        } else if (arg == "--credential-file" && i + 1 < args.size()) {
+            out_opts.credential_file = args[++i];
+        } else if (arg == "--ca-file" && i + 1 < args.size()) {
+            out_opts.ca_file = args[++i];
         } else if (!arg.empty() && arg[0] != '-') {
             out_opts.args.push_back(arg);
         } else if (arg == "--transfer" && i + 1 < args.size()) {
@@ -110,7 +118,7 @@ ExitCode parse_arguments(
         out_error_msg = std::move(message);
         return ExitCode::kUsageError;
     };
-    const bool takes_words = cmd == "config" || cmd == "collections" || cmd == "transfers";
+    const bool takes_words = cmd == "config" || cmd == "collections" || cmd == "transfers" || cmd == "cloud";
     if (!takes_words && !pos.empty()) {
         return fail("Unexpected argument: " + pos[0]);
     }
@@ -146,6 +154,14 @@ ExitCode parse_arguments(
         const bool show = pos.size() == 2 && pos[0] == "show";
         if (!list && !show) {
             return fail("usage: dibyt " + cmd + " list | dibyt " + cmd + " show <id>");
+        }
+    } else if (cmd == "cloud") {
+        const bool word = pos.size() == 1 && (pos[0] == "link" || pos[0] == "status" || pos[0] == "unlink");
+        if (!word) {
+            return fail("usage: dibyt cloud link --url <https://...> --device <dev_id> | status | unlink");
+        }
+        if (pos[0] == "link" && (out_opts.cloud_url.empty() || out_opts.device_id.empty())) {
+            return fail("'cloud link' needs --url <https://...> and --device <dev_id>");
         }
     } else if (cmd != "init" && cmd != "status") {
         return fail("Unknown command: '" + cmd + "'. Run 'dibyt --help' for available commands.");
@@ -219,6 +235,20 @@ void print_help(std::string_view subcommand) {
         return;
     }
 
+    if (subcommand == "cloud") {
+        std::cout << "Usage: dibyt cloud link --url <https://...> --device <dev_id> [--credential-file <file>]\n"
+                  << "                        [--ca-file <pem>] [--home <dir>]\n"
+                  << "       dibyt cloud status [--home <dir>] [--json]\n"
+                  << "       dibyt cloud unlink [--home <dir>]\n\n"
+                  << "Optional. Links this agent to a Dibyt cloud account so the website can show its\n"
+                  << "collections and transfers and send pause/resume/cancel/retry commands.\n"
+                  << "Create the device on the website first; it shows the credential once. Pass it\n"
+                  << "in a file (--credential-file) or in DIBYT_DEVICE_CREDENTIAL, never as an argument.\n"
+                  << "The cloud gets metadata only (names, totals, states), never file names or bytes.\n"
+                  << "dibyt-server does the syncing; restart it after linking.\n";
+        return;
+    }
+
     if (subcommand == "collections" || subcommand == "transfers" || subcommand == "status") {
         std::cout << "Usage: dibyt collections list | show <col_id> [--home <dir>] [--json]\n"
                   << "       dibyt transfers list | show <trf_id> [--home <dir>] [--json]\n"
@@ -244,6 +274,7 @@ void print_help(std::string_view subcommand) {
               << "  retry            Resume a failed transfer\n"
               << "  cancel           Stop a transfer and delete its partial files\n"
               << "  status           Agent status, or one transfer with --transfer\n"
+              << "  cloud            Link this agent to a Dibyt cloud account (optional)\n"
               << "  help             Display help for a specific command\n\n"
               << "Run the server (data plane + local API) with: dibyt-server [--home <dir>]\n\n"
               << "Global Options:\n"

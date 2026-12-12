@@ -6,12 +6,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "common/version.hpp"
 #include "common/config.hpp"
+#include "common/cloud_sync.hpp"
 #include "common/home.hpp"
 #include "http_server.hpp"
 #include "common/security/auth.hpp"
@@ -179,6 +181,38 @@ bool is_loopback(const std::string& address) {
            address.rfind("127.", 0) == 0;
 }
 
+bool start_cloud(const std::filesystem::path& home_root, const dibyt::home::HomeConfig& home_config,
+                 dibyt::storage::Database& db, std::unique_ptr<dibyt::cloud::CloudSync>& out, std::string& error) {
+    dibyt::cloud::SyncConfig sync;
+    if (dibyt::networking::parse_http_url(home_config.cloud_url, sync.url, error) != dibyt::core::ErrorCode::kOk) {
+        return false;
+    }
+    if (sync.url.tls && !dibyt::networking::tls_supported()) {
+        error = "this build has no TLS support";
+        return false;
+    }
+    if (dibyt::home::read_token(dibyt::home::paths_for(home_root).cloud_credential, sync.credential) !=
+        dibyt::core::ErrorCode::kOk) {
+        error = "no device credential; run 'dibyt cloud link'";
+        return false;
+    }
+    if (!home_config.source_token_file.empty() &&
+        dibyt::home::read_token(home_config.source_token_file, sync.source_token) != dibyt::core::ErrorCode::kOk) {
+        error = "cannot read source_token_file " + home_config.source_token_file;
+        return false;
+    }
+    sync.device_id = home_config.cloud_device_id;
+    sync.http.ca_file = home_config.cloud_ca_file;
+    // Shorter polls make shutdown faster (used by tests); the default suits normal use.
+    if (const auto wait = env_or_empty("DIBYT_CLOUD_POLL_SECONDS"); !wait.empty() &&
+        !parse_u32(wait, 0, 25, sync.poll_wait_seconds)) {
+        error = "DIBYT_CLOUD_POLL_SECONDS must be 0..25";
+        return false;
+    }
+    out = std::make_unique<dibyt::cloud::CloudSync>(db, std::move(sync));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -316,11 +350,28 @@ int main(int argc, char* argv[]) {
         std::cout << "local API on http://127.0.0.1:" << api.port() << "/api/v1\n" << std::flush;
     }
 
+    // Optional cloud sync: outbound only. A broken link is reported, local mode keeps running.
+    std::unique_ptr<dibyt::cloud::CloudSync> cloud;
+    std::thread cloud_thread;
+    if (use_home && !home_config.cloud_url.empty()) {
+        if (start_cloud(home_root, home_config, db, cloud, error)) {
+            cloud_thread = std::thread([&cloud] { cloud->run(g_stop); });
+            std::cout << "cloud sync with " << home_config.cloud_url << " as " << home_config.cloud_device_id << "\n"
+                      << std::flush;
+        } else {
+            std::cerr << "Warning: cloud sync disabled: " << error << "\n";
+        }
+    }
+
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 
     std::cout << "Shutting down...\n" << std::flush;
+    if (cloud_thread.joinable()) {
+        cloud_thread.join(); // returns within one command poll
+    }
+    cloud.reset(); // pauses downloads started by cloud commands
     api.stop();
     server.stop();
     db.close();

@@ -4,6 +4,8 @@
 #include <fstream>
 #include <random>
 #include "common/config.hpp"
+#include "common/contracts.hpp"
+#include "common/networking/http_client.hpp"
 
 namespace dibyt::home {
 
@@ -88,7 +90,7 @@ std::filesystem::path resolve(std::string_view home_flag) {
 }
 
 HomePaths paths_for(const std::filesystem::path& root) {
-    return {root, root / "config", root / "token", root / "dibyt.db"};
+    return {root, root / "config", root / "token", root / "dibyt.db", root / "cloud_credential"};
 }
 
 ErrorCode init(const std::filesystem::path& root, bool& out_created, std::string& out_error) {
@@ -186,7 +188,29 @@ ErrorCode set_value(HomeConfig& config, std::string_view key, std::string_view v
         config.api_origins = std::string(value);
         return ErrorCode::kOk;
     }
-    out_error = "unknown setting '" + std::string(key) + "' (data_bind, data_port, api_port, api_origins)";
+    if (key == "cloud_url") {
+        networking::HttpUrl url;
+        if (!value.empty() && networking::parse_http_url(value, url, out_error) != ErrorCode::kOk) {
+            return ErrorCode::kInvalidArgument;
+        }
+        config.cloud_url = std::string(value);
+        return ErrorCode::kOk;
+    }
+    if (key == "cloud_device_id") {
+        if (!value.empty() && !core::contract::is_valid_id(core::contract::IdKind::kDevice, value)) {
+            out_error = "cloud_device_id must look like dev_<26 characters>";
+            return ErrorCode::kInvalidArgument;
+        }
+        config.cloud_device_id = std::string(value);
+        return ErrorCode::kOk;
+    }
+    if (key == "cloud_ca_file" || key == "source_token_file") {
+        (key == "cloud_ca_file" ? config.cloud_ca_file : config.source_token_file) = std::string(value);
+        return ErrorCode::kOk;
+    }
+    out_error = "unknown setting '" + std::string(key) +
+                "' (data_bind, data_port, api_port, api_origins, cloud_url, cloud_device_id, cloud_ca_file, "
+                "source_token_file)";
     return ErrorCode::kInvalidArgument;
 }
 
@@ -194,7 +218,15 @@ std::vector<std::pair<std::string, std::string>> entries(const HomeConfig& confi
     return {{"data_bind", config.data_bind},
             {"data_port", std::to_string(config.data_port)},
             {"api_port", std::to_string(config.api_port)},
-            {"api_origins", config.api_origins}};
+            {"api_origins", config.api_origins},
+            {"cloud_url", config.cloud_url},
+            {"cloud_device_id", config.cloud_device_id},
+            {"cloud_ca_file", config.cloud_ca_file},
+            {"source_token_file", config.source_token_file}};
+}
+
+ErrorCode write_secret(const std::filesystem::path& file, std::string_view value) {
+    return write_file(file, std::string(value) + "\n", true);
 }
 
 ErrorCode read_token(const std::filesystem::path& token_file, std::string& out_token) {

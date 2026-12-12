@@ -129,6 +129,25 @@ int main() {
         dibyt::cli::CommandOptions publish_version;
         assert(parse({"dibyt", "publish", "--path", "p", "--collection", "col_X"}, publish_version) ==
                dibyt::cli::ExitCode::kSuccess);
+
+        // 8. cloud link / status / unlink
+        dibyt::cli::CommandOptions link;
+        assert(parse({"dibyt", "cloud", "link", "--url", "https://c.example", "--device", "dev_X", "--credential-file",
+                      "cred", "--ca-file", "ca.pem"}, link) == dibyt::cli::ExitCode::kSuccess);
+        assert(link.cloud_url == "https://c.example" && link.device_id == "dev_X" && link.credential_file == "cred" &&
+               link.ca_file == "ca.pem");
+        dibyt::cli::CommandOptions no_url;
+        assert(parse({"dibyt", "cloud", "link", "--device", "dev_X"}, no_url) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions no_device;
+        assert(parse({"dibyt", "cloud", "link", "--url", "https://c"}, no_device) == dibyt::cli::ExitCode::kUsageError);
+        for (const char* word : {"status", "unlink"}) {
+            dibyt::cli::CommandOptions ok;
+            assert(parse({"dibyt", "cloud", word}, ok) == dibyt::cli::ExitCode::kSuccess);
+        }
+        dibyt::cli::CommandOptions bad;
+        assert(parse({"dibyt", "cloud", "upload"}, bad) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions none;
+        assert(parse({"dibyt", "cloud"}, none) == dibyt::cli::ExitCode::kUsageError);
     }
 
     std::cout << "[SMOKE_TEST_PASSED] CLI parsing and validation logic verified successfully.\n";

@@ -34,6 +34,19 @@ FetchContent_Declare(sqlite3
 )
 FetchContent_MakeAvailable(sqlite3)
 
+# nlohmann/json (MIT), pinned and hash-verified: parses replies from the cloud API.
+FetchContent_Declare(nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+)
+FetchContent_MakeAvailable(nlohmann_json)
+add_library(dibyt_json INTERFACE)
+target_include_directories(dibyt_json SYSTEM INTERFACE ${nlohmann_json_SOURCE_DIR}/single_include)
+
+# OpenSSL is optional: with it the agent can reach a cloud over https://. Without it
+# only loopback http:// works (local tests), and `dibyt cloud link` says so.
+find_package(OpenSSL)
+
 find_package(Threads REQUIRED)
 add_library(dibyt_sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
 target_include_directories(dibyt_sqlite3 SYSTEM PUBLIC ${sqlite3_SOURCE_DIR})
@@ -52,6 +65,7 @@ endif()
 # Shared C++ functionality: contracts and types, protocol, networking, manifest,
 # storage, security, transfer engine, logging and configuration.
 add_library(dibyt_common STATIC
+    src/common/cloud_sync.cpp
     src/common/config.cpp
     src/common/contracts.cpp
     src/common/home.cpp
@@ -59,6 +73,7 @@ add_library(dibyt_common STATIC
     src/common/local_state.cpp
     src/common/logger.cpp
     src/common/manifest/manifest.cpp
+    src/common/networking/http_client.cpp
     src/common/networking/tcp.cpp
     src/common/protocol/codec.cpp
     src/common/protocol/messages.cpp
@@ -73,7 +88,14 @@ add_library(dibyt_common STATIC
     src/common/transfer/transfer_lock.cpp
 )
 target_include_directories(dibyt_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3)
+target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3 dibyt_json)
+if(OPENSSL_FOUND)
+    target_link_libraries(dibyt_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(dibyt_common PRIVATE DIBYT_WITH_TLS=1)
+    message(STATUS "Dibyt: TLS for cloud connections enabled (OpenSSL ${OPENSSL_VERSION})")
+else()
+    message(STATUS "Dibyt: OpenSSL not found; cloud connections limited to loopback http://")
+endif()
 if(WIN32)
     target_link_libraries(dibyt_common PUBLIC ws2_32)
 endif()
@@ -163,9 +185,25 @@ if(DIBYT_BUILD_TESTS)
                  COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/local_mode.sh
                          $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
         set_tests_properties(test_local_mode PROPERTIES TIMEOUT 120)
+
+        # Agent + real cloud service + PostgreSQL. Skipped (77) without Node.js and
+        # DIBYT_CLOUD_E2E_DATABASE_URL; run `npm ci` in apps/cloud first.
+        add_test(NAME test_cloud_sync_e2e
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cloud_sync.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server> ${CMAKE_CURRENT_SOURCE_DIR}/apps/cloud)
+        set_tests_properties(test_cloud_sync_e2e PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
     endif()
 
     dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)
+
+    dibyt_add_test(test_http_client tests/common/test_http_client.cpp dibyt_common)
+    if(OPENSSL_FOUND)
+        target_link_libraries(test_http_client PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_compile_definitions(test_http_client PRIVATE DIBYT_WITH_TLS=1
+            DIBYT_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    endif()
+    dibyt_add_test(test_cloud_sync tests/common/test_cloud_sync.cpp dibyt_server dibyt_json)
+    set_tests_properties(test_cloud_sync PROPERTIES TIMEOUT 120)
 
     add_executable(benchmark_runner benchmarks/benchmark_runner.cpp)
     target_link_libraries(benchmark_runner PRIVATE dibyt_common)

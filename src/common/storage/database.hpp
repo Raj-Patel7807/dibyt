@@ -148,6 +148,7 @@ public:
     // Key/value agent metadata (e.g. device id)
     [[nodiscard]] core::ErrorCode set_metadata(std::string_view key, std::string_view value);
     [[nodiscard]] core::ErrorCode get_metadata(std::string_view key, std::string& out_value);
+    [[nodiscard]] core::ErrorCode delete_metadata(std::string_view key); // a missing key is not an error
     // Every metadata entry whose key starts with `prefix`, ordered by key.
     [[nodiscard]] core::ErrorCode list_metadata(std::string_view prefix,
                                                 std::vector<std::pair<std::string, std::string>>& out_entries);

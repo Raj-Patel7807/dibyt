@@ -15,6 +15,8 @@
 #include "common/home.hpp"
 #include "common/json.hpp"
 #include "common/local_state.hpp"
+#include "common/cloud_sync.hpp"
+#include "common/networking/http_client.hpp"
 #include "common/networking/tcp.hpp"
 #include "common/version.hpp"
 #include "common/manifest/manifest.hpp"
@@ -286,6 +288,130 @@ int open_agent_db(const dibyt::cli::CommandOptions& opts, bool create, dibyt::st
         return exit_with(dibyt::cli::ExitCode::kStorageError);
     }
     return kOk;
+}
+
+// `dibyt cloud link|status|unlink`. Linking checks the credential with one heartbeat
+// before anything is saved, so a typo never leaves a half-linked agent.
+int run_cloud(const dibyt::cli::CommandOptions& opts) {
+    namespace net = dibyt::networking;
+    using dibyt::core::ErrorCode;
+    const auto root = dibyt::home::resolve(opts.home);
+    const auto paths = dibyt::home::paths_for(root);
+    dibyt::home::HomeConfig config;
+    std::string error;
+    if (std::error_code ec; !std::filesystem::exists(paths.config, ec)) {
+        std::cerr << "Error: no agent home at " << root.string() << ". Run 'dibyt init' first.\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    if (dibyt::home::load_config(root, config, error) != ErrorCode::kOk) {
+        std::cerr << "Error: " << error << "\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    const std::string& word = opts.args[0];
+
+    if (word == "unlink") {
+        config.cloud_url.clear();
+        config.cloud_device_id.clear();
+        config.cloud_ca_file.clear();
+        std::error_code ec;
+        std::filesystem::remove(paths.cloud_credential, ec);
+        if (dibyt::home::save_config(root, config) != ErrorCode::kOk) {
+            std::cerr << "Error: cannot write the config file\n";
+            return exit_with(dibyt::cli::ExitCode::kStorageError);
+        }
+        std::cout << "Cloud link removed. Local mode keeps working. Restart dibyt-server.\n";
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (word == "status") {
+        dibyt::storage::Database db;
+        if (int rc = open_agent_db(opts, false, db); rc != kOk) {
+            return rc;
+        }
+        const auto status = dibyt::cloud::read_status(db);
+        const bool linked = !config.cloud_url.empty();
+        if (opts.json) {
+            std::cout << "{\"linked\":" << (linked ? "true" : "false")
+                      << ",\"url\":" << dibyt::json::quote(config.cloud_url)
+                      << ",\"device_id\":" << dibyt::json::quote(config.cloud_device_id)
+                      << ",\"last_success\":" << dibyt::json::quote(status.last_success)
+                      << ",\"last_error\":" << dibyt::json::quote(status.last_error)
+                      << ",\"pending_events\":" << status.pending_events
+                      << ",\"open_commands\":" << status.open_commands << "}\n";
+        } else if (!linked) {
+            std::cout << "Not linked to a cloud (local mode). Use 'dibyt cloud link' to link.\n";
+        } else {
+            std::cout << "Cloud:          " << config.cloud_url << "\nDevice:         " << config.cloud_device_id
+                      << "\nLast sync:      " << (status.last_success.empty() ? "never" : status.last_success)
+                      << "\nLast error:     " << (status.last_error.empty() ? "none" : status.last_error)
+                      << "\nQueued events:  " << status.pending_events
+                      << "\nOpen commands:  " << status.open_commands << "\n";
+        }
+        return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    // link
+    net::HttpUrl url;
+    if (net::parse_http_url(opts.cloud_url, url, error) != ErrorCode::kOk) {
+        std::cerr << "Error: " << error << "\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    if (url.tls && !net::tls_supported()) {
+        std::cerr << "Error: this build has no TLS support (OpenSSL was missing at build time)\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    if (!dibyt::core::contract::is_valid_id(dibyt::core::contract::IdKind::kDevice, opts.device_id)) {
+        std::cerr << "Error: --device must look like dev_<26 characters>\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    std::string credential;
+    if (!opts.credential_file.empty()) {
+        if (dibyt::home::read_token(opts.credential_file, credential) != ErrorCode::kOk) {
+            std::cerr << "Error: cannot read a credential from " << opts.credential_file << "\n";
+            return exit_with(dibyt::cli::ExitCode::kUsageError);
+        }
+    } else {
+        credential = dibyt::observability::get_env_var("DIBYT_DEVICE_CREDENTIAL").value_or("");
+    }
+    if (credential.empty()) {
+        std::cerr << "Error: no device credential: use --credential-file or set DIBYT_DEVICE_CREDENTIAL\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    if (!net::init_network_subsystem()) {
+        std::cerr << "Error: cannot initialise networking\n";
+        return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+    }
+    net::HttpClientConfig http;
+    http.ca_file = opts.ca_file;
+    http.timeout = std::chrono::milliseconds(15000);
+    net::HttpResponse response;
+    const std::string body = std::string("{\"agent_version\":") + dibyt::json::quote(dibyt::core::kProductVersion) + "}";
+    const auto err = net::http_request(url, {"POST", "/api/v1/agent/heartbeat", credential, body}, http, response, error);
+    net::shutdown_network_subsystem();
+    if (err != ErrorCode::kOk) {
+        std::cerr << "Error: cannot reach the cloud: " << error << "\n";
+        return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+    }
+    if (response.status != 200) {
+        std::cerr << "Error: the cloud refused the credential (HTTP " << response.status
+                  << "). Check --device and the credential shown on the website.\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    if (response.body.find(opts.device_id) == std::string::npos) {
+        std::cerr << "Error: the credential belongs to a different device than " << opts.device_id << "\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    config.cloud_url = opts.cloud_url;
+    config.cloud_device_id = opts.device_id;
+    config.cloud_ca_file = opts.ca_file;
+    if (dibyt::home::write_secret(paths.cloud_credential, credential) != ErrorCode::kOk ||
+        dibyt::home::save_config(root, config) != ErrorCode::kOk) {
+        std::cerr << "Error: cannot save the cloud link in " << root.string() << "\n";
+        return exit_with(dibyt::cli::ExitCode::kStorageError);
+    }
+    std::cout << "Linked to " << opts.cloud_url << " as " << opts.device_id << ".\n"
+              << "Restart dibyt-server to start syncing. Only metadata is sent, never file names or contents.\n";
+    return exit_with(dibyt::cli::ExitCode::kSuccess);
 }
 
 // True when something accepts TCP connections on host:port.
@@ -637,6 +763,10 @@ int main(int argc, char* argv[]) {
             }
         }
         return exit_with(dibyt::cli::ExitCode::kSuccess);
+    }
+
+    if (opts.command == "cloud") {
+        return run_cloud(opts);
     }
 
     if (opts.command == "collections") {

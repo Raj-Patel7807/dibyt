@@ -12,6 +12,7 @@
 //   config     settings, one `key = value` per line
 //   token      access token for the data plane and the local API (owner-only file)
 //   dibyt.db   published collections and the list of known transfer folders
+//   cloud_credential  device credential for the optional cloud (owner-only file)
 namespace dibyt::home {
 
 struct HomeConfig {
@@ -20,6 +21,11 @@ struct HomeConfig {
     uint16_t api_port{9081};
     // Browser origins allowed to call the local API (comma-separated). Never "*".
     std::string api_origins{"http://127.0.0.1:3000,http://localhost:3000"};
+    // Optional cloud link (empty = local mode only). Set with `dibyt cloud link`.
+    std::string cloud_url;
+    std::string cloud_device_id;
+    std::string cloud_ca_file;     // extra trusted CA for the cloud (PEM); empty = system store
+    std::string source_token_file; // token used when a cloud command resumes a download from a server
 };
 
 struct HomePaths {
@@ -27,6 +33,7 @@ struct HomePaths {
     std::filesystem::path config;
     std::filesystem::path token;
     std::filesystem::path db;
+    std::filesystem::path cloud_credential;
 };
 
 // Folder chosen by `--home`, else DIBYT_HOME, else ~/.dibyt (%USERPROFILE%\.dibyt).
@@ -44,6 +51,9 @@ struct HomePaths {
 [[nodiscard]] core::ErrorCode set_value(HomeConfig& config, std::string_view key, std::string_view value,
                                         std::string& out_error);
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> entries(const HomeConfig& config);
+
+// Writes a secret (token or credential) to an owner-only file, replacing it atomically.
+[[nodiscard]] core::ErrorCode write_secret(const std::filesystem::path& file, std::string_view value);
 
 // First non-empty, non-comment line of the token file.
 [[nodiscard]] core::ErrorCode read_token(const std::filesystem::path& token_file, std::string& out_token);

@@ -32,6 +32,10 @@ struct CommandOptions {
     std::string token_file;     // fetch/resume: file holding the access token (else DIBYT_ACCESS_TOKEN)
     std::string transfer_id;    // pause/resume/cancel/retry/status: transfer to act on
     std::string home;           // agent home folder (else DIBYT_HOME, else ~/.dibyt)
+    std::string cloud_url;      // cloud link: https://... address of the cloud API
+    std::string device_id;      // cloud link: dev_... created on the website
+    std::string credential_file; // cloud link: file holding the device credential (else DIBYT_DEVICE_CREDENTIAL)
+    std::string ca_file;        // cloud link: extra trusted CA certificate (PEM)
     std::vector<std::string> args; // positional words after the command, e.g. "set data_port 9090"
     bool json{false};
     bool quiet{false};

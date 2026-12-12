@@ -530,6 +530,16 @@ ErrorCode Database::get_metadata(std::string_view key, std::string& out_value) {
     return ErrorCode::kOk;
 }
 
+ErrorCode Database::delete_metadata(std::string_view key) {
+    std::lock_guard lock(mutex_);
+    if (db_ == nullptr) {
+        return ErrorCode::kStorageError;
+    }
+    Statement s(db_, "DELETE FROM metadata WHERE key = ?1");
+    s.bind(1, key);
+    return run(s);
+}
+
 // ---- Collections and manifests ------------------------------------------------------
 
 ErrorCode Database::insert_collection(const CollectionRecord& col) {
