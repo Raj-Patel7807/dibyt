@@ -129,21 +129,28 @@ dibyt cancel --transfer trf_...
 that is not on this machine, pass the fingerprint that `dibyt-server` prints at start:
 `--fingerprint sha256:<64 hex digits>` (share links carry it for you). A paused, failed or killed download continues with
 `dibyt resume`: staged bytes are kept only if their block hashes still match. `cancel` deletes partial
-files but keeps files that already finished. Share links are planned; see the
-[Endgame Plan](docs/ENDGAME-PLAN.md).
+files but keeps files that already finished. Share links: `dibyt fetch --share` (see the
+[Endgame Plan](docs/ENDGAME-PLAN.md)).
 
 ## Docker Compose
 
+The cloud (PostgreSQL, the cloud API and the web front end with the dashboard):
+
 ```bash
-printf '%s\n' "<a token of 16+ characters>" > deploy/compose/tokens   # git-ignored
-docker compose up -d --build
+install -d -m 700 deploy/compose/secrets
+openssl rand -hex 32 > deploy/compose/secrets/postgres_password   # git-ignored
+docker compose up -d --build --wait                               # http://127.0.0.1:8080
 ```
 
-- `dibyt-server` works: the DFP/1 data plane on `127.0.0.1:9080` with the state database in the
-  `dibyt_data` volume. Without `deploy/compose/tokens` it refuses to start.
-- `dibyt-dashboard` serves the dashboard build on `127.0.0.1:3000`. It needs the cloud API on the
-  same origin, which this compose file does not run yet (Phase 12); the cloud can serve the
-  dashboard itself with `DASHBOARD_DIR`.
+An always-on self-hosted host (`dibyt-server`, the DFP/1 data plane on `127.0.0.1:9080`):
+
+```bash
+printf '%s\n' "<a token of 16+ characters>" > deploy/compose/tokens   # git-ignored
+docker compose -f deploy/compose/self-hosted.yml up -d --build
+```
+
+TLS, DNS, firewall, backups, upgrades and the Linux packages are covered in
+[docs/operations/DEPLOYMENT.md](docs/operations/DEPLOYMENT.md).
 
 ## Server (current behavior)
 

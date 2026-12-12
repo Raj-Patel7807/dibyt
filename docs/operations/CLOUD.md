@@ -31,7 +31,8 @@ migrations and exit: `node src/main.ts --migrate-only`. It stops cleanly on SIGT
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | required | PostgreSQL connection string |
+| `DATABASE_URL` | required | PostgreSQL connection string. Or `DATABASE_URL_FILE`: a file that holds it (Docker secrets) |
+| `DATABASE_PASSWORD_FILE` | empty | File with the database password, used instead of one in the URL |
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Listen address |
 | `ALLOWED_ORIGINS` | empty | Comma-separated other browser origins allowed by CORS. The cloud's own origin (dashboard, share page) is always allowed. Requests from any other origin get 403 |
 | `DASHBOARD_DIR` | empty | Folder of the built dashboard (`apps/dashboard/dist`) to serve. Empty means API and share page only |
@@ -40,6 +41,10 @@ migrations and exit: `node src/main.ts --migrate-only`. It stops cleanly on SIGT
 | `RATE_LIMIT` | `600` | Other requests per account or device per minute |
 | `EVENT_RETENTION_DAYS` | `90` | Events older than this are deleted |
 | `AUDIT_RETENTION_DAYS` | `365` | Audit rows older than this are deleted |
+
+All settings are checked before the cloud connects; every problem is listed in one error.
+`node src/main.ts --check-config` checks them and exits. `GET /health` answers 503 when the
+database does not answer. For Docker Compose, TLS and backups see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Web dashboard
 

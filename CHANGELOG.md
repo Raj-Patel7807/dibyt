@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Packaging and deployment (Phase 12)
+- One version source (`project(VERSION)` in CMakeLists.txt); dev builds report `-dev`. `scripts/check-version.sh` keeps the cloud, dashboard and release tag equal.
+- Linux release files from `scripts/package-linux.sh`: `dibyt-<v>-linux-x86_64.tar.gz`, `dibyt_<v>_amd64.deb` (service user, systemd unit, `/etc/dibyt/dibyt.env`) and `SHA256SUMS`. Builds are reproducible. Tagged releases get Sigstore build-provenance attestations and images on ghcr.io.
+- Cloud Compose stack (`docker-compose.yml`): `db`, `cloud` and `web` (Nginx with the dashboard, proxying the API) in separate containers. Non-root, read-only file systems, no capabilities, limits, health checks, a persistent volume and the database password as a secret file. The self-hosted host moved to `deploy/compose/self-hosted.yml`.
+- The cloud checks all settings at start (`--check-config`), reads `DATABASE_URL_FILE` / `DATABASE_PASSWORD_FILE`, and `/health` reports 503 without the database.
+- CI: lint (shellcheck, actionlint, Compose files, versions), Windows MinGW build check, packaging with a reproducibility check and clean installs on Ubuntu 22.04 and Debian 12, and a Compose test (install, restart, backup/restore, upgrade from an older release and rollback). The secrets audit could never fail before (`! cmd` skips errexit); fixed.
+- Fixed: builds without OpenSSL stopped on an unused function; the free-space check accepted a missing folder on Windows.
+- Guide: `docs/operations/DEPLOYMENT.md` (DNS/TLS, reverse proxy, firewall, migrations, backups, logs, monitoring, upgrade and rollback).
+
 ### Security
 - Data-plane encryption (Phase 11): every DFP/1 connection runs inside TLS 1.3 (OpenSSL 3). Each agent creates a P-256 key and a self-signed certificate on first start (`<home>/tls/`, owner-only key) and prints its fingerprint. Receivers pin it: `dibyt fetch --fingerprint` for self-hosted servers (not needed on loopback), or the fingerprint the cloud returns with a share grant. Tokens and grants are sent only after the pin matches. No plain-text mode; builds without OpenSSL 3 work on loopback only. Transfers store their pin (schema v3) for resume.
 - Cloud: agents report `data_fingerprint`; redeem returns `source_fingerprint` and refuses a publisher without one. The client address behind a proxy is the last `X-Forwarded-For` entry (the first one let a client dodge login limits). Rate-limit memory is bounded without resetting open windows. Header (15 s) and request (30 s) timeouts.
