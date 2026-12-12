@@ -48,9 +48,9 @@ All routes are under `/api/v1`. Errors use `{"error":{"code","message","request_
 
 | Who calls | Routes |
 |---|---|
-| Anyone | `POST auth/register`, `auth/login`, `auth/refresh`; `GET /health` |
+| Anyone | `POST auth/register`, `auth/login`, `auth/refresh`, `public/shares/lookup`, `public/shares/redeem` (a device credential is optional; needed when the share requires login); `GET /health`, `GET /share` (share page) |
 | Account (access token) | `auth/logout`, `me`, `devices` (create, list, get, rotate credentials, revoke), `collections` (list, get, unpublish, create share), `shares` (list, get, revoke), `transfers` (list, get), `transfers/:id/commands` (create, list), `commands/:id`, `events`, `audit` |
-| Device (device credential) | `agent/heartbeat`, `agent/collections` (register or update metadata, unpublish), `agent/transfers` (report a versioned snapshot), `agent/events` (batch of up to 100), `agent/commands/poll` (long poll, up to 25 s), `agent/commands/:id/state` |
+| Device (device credential) | `agent/heartbeat`, `agent/collections` (register or update metadata, unpublish), `agent/transfers` (report a versioned snapshot), `agent/events` (batch of up to 100), `agent/commands/poll` (long poll, up to 25 s), `agent/commands/:id/state`, `agent/grants/verify` |
 
 An account token never works on an agent route, and a device credential never works on an account
 route. Anything owned by another account answers 404.
@@ -70,6 +70,24 @@ A command expires 10 minutes after it was created. Revoking a device expires its
 To resume a download from a server, the agent needs that server's token:
 `dibyt config set source_token_file <file>`.
 
+## Share links
+
+1. Publish on the agent (`dibyt publish`), link it to the cloud, and tell the cloud where receivers
+   can reach it: `dibyt config set advertise_endpoint <host>:<port>` (the data port, default 9080).
+   There is no NAT traversal: this address must be reachable by the receiver (D-009).
+2. Create a share on the website (`POST /api/v1/collections/:id/shares`, with optional `expires_at`,
+   `max_downloads`, `scope` and `require_login`). The link `https://cloud.example.com/share#dsh_...`
+   is shown once.
+3. The receiver opens the link. The page shows the collection name, its size, whether the source is
+   online, and the command to run. It never installs or starts anything by itself:
+   `dibyt fetch --share '<link>' --cloud https://cloud.example.com --dest ./downloads`.
+   Add `--files a.txt,folder/` to download only some paths.
+
+Redeeming a link gives a grant that lasts up to 24 hours. The publisher agent asks the cloud about the
+grant before every new session and serves only that collection. Revoking the share, unpublishing the
+collection or revoking the publisher device stops new sessions and resumes at once. A download that is
+already running finishes its current session. Data-plane traffic is not encrypted yet (U-002).
+
 ## Security and privacy
 
 - Passwords are hashed with scrypt. Access tokens last 15 minutes; refresh tokens last 30 days and
@@ -79,11 +97,14 @@ To resume a download from a server, the agent needs that server's token:
 - Security-relevant actions (logins, failed logins, device changes, publishes, shares) are written to
   the audit log, which each account can read for itself.
 - Request bodies are limited to 64 KiB and unknown JSON fields are refused.
+- Share and grant tokens travel only in request bodies and the URL fragment, never in a URL path or
+  query, so they do not appear in logs. The public share lookup never shows addresses, paths, emails
+  or IDs. Grants are stored as hashes.
 
 ## Retention
 
 Every hour the service deletes idempotency keys older than 24 hours, sessions 7 days after they expired or were revoked,
-and events and audit rows older than the retention settings.
+grants 7 days after they expired, and events and audit rows older than the retention settings.
 
 ## Backup and restore
 

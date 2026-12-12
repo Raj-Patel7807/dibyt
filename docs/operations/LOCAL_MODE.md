@@ -51,6 +51,7 @@ same agent home.
 | `api_origins` | `http://127.0.0.1:3000,http://localhost:3000` | Browser pages allowed to call the local API (exact origins, no `*`) |
 | `cloud_url`, `cloud_device_id`, `cloud_ca_file` | empty | Optional cloud link, set by `dibyt cloud link` ([CLOUD.md](CLOUD.md)). Empty means local mode only |
 | `source_token_file` | empty | Token file used when a cloud command resumes a download from a server |
+| `advertise_endpoint` | empty | `host:port` where share receivers can reach this agent's data port; sent to the cloud in the heartbeat. Empty means share links answer "source unreachable" |
 
 `dibyt-server` reads the settings when it starts; restart it after `dibyt config set`.
 Command-line flags and environment variables (`DIBYT_DATA_PORT`, `DIBYT_DATA_BIND_ADDRESS`,

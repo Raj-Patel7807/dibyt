@@ -36,6 +36,7 @@ file contents.
 | Dashboard (`apps/dashboard`) | Preview page that reads `/api/v1/status` from the local API (URL set by `VITE_DIBYT_API_URL`); full dashboard is Phase 10 |
 | Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
 | Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
+| Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. Data plane not yet encrypted |
 | Share-link downloads | Not started |
 
 ## Repository layout
@@ -100,6 +101,10 @@ dibyt status                                  # agent home, counts, server and A
 DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ULID> --host <server> --port 9080 \
     --dest /path/to/downloads --workers 4 [--overwrite] [--json]
 # (or --token-file <file> instead of the environment variable)
+
+# Download from a share link (no cloud account needed); --files picks some paths
+dibyt fetch --share 'https://cloud.example.com/share#dsh_...' --cloud https://cloud.example.com \
+    --dest /path/to/downloads [--files docs/,big.bin]
 
 # Copy a local directory with parallel workers and SHA-256 verification
 dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--overwrite] [--json]

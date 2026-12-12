@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Share links and recipient downloads (Phase 09): a static share page at `/share` (token in the URL fragment, strict CSP); public `shares/lookup` (name, totals, source status, link limits; no addresses or IDs) and `shares/redeem`, which gives a short-lived transfer grant. Shares have `scope` (`download`/`view`) and `require_login`. Revoke, unpublish, expiry and download limits end access.
+- The publisher agent checks each grant live with the cloud (`agent/grants/verify`) and limits that session to the granted collection. `advertise_endpoint` tells the cloud where receivers can reach the agent.
+- `dibyt fetch --share <link> --cloud <url> [--files a,dir/]`: downloads with no cloud account; the grant is saved for `dibyt resume`. Tests: cloud `shares.test.ts`, `test_share_access`, and a share section in `test_cloud_sync_e2e`.
 - Agent cloud sync (Phase 08): `dibyt cloud link|status|unlink`; `dibyt-server` long-polls the cloud over outbound HTTPS (OpenSSL, certificate and host checks, loopback-only plain HTTP), with backoff and a stop on a revoked credential. Collections are reported as totals only; transfers as versioned snapshots; activity events with per-device sequence numbers, queued while offline (bounded).
 - Remote commands: `POST /transfers/:id/commands` (pause, resume, cancel, retry), long-poll delivery to the receiving device only, redelivery, expiry, acknowledgement and completion states, audit. The agent never runs a command twice and refuses expired, misaddressed or not-applicable ones. Resume/retry run inside `dibyt-server` (`source_token_file` for server downloads).
 - Tests: `test_http_client` (URL rules, framing limits, TLS trust and host name), `test_cloud_sync` (fake cloud, real resume), cloud `commands.test.ts`, and `test_cloud_sync_e2e` (real agent, cloud and PostgreSQL).
