@@ -64,15 +64,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node 20
+      - name: Setup Node 24
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: 'npm'
-          cache-dependency-path: apps/dashboard/package-lock.json
+          cache-dependency-path: |
+            apps/dashboard/package-lock.json
+            apps/cloud/package-lock.json
 
       - name: Install dependencies
-        run: npm --prefix apps/dashboard ci
+        run: npm --prefix apps/dashboard ci && npm --prefix apps/cloud ci
 
       - name: Lint
         run: npm --prefix apps/dashboard run lint
@@ -82,6 +84,9 @@ jobs:
 
       - name: Build
         run: npm --prefix apps/dashboard run build
+
+      - name: Dashboard served by the real cloud (PostgreSQL in Docker)
+        run: bash apps/dashboard/test/run-with-cloud.sh
 
   cloud:
     name: Cloud API (Typecheck / Test with PostgreSQL)

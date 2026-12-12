@@ -1,8 +1,10 @@
-# Multi-stage Dockerfile for the Dibyt web dashboard (placeholder).
-# Serves the static page only. The page calls the management API on port 9081,
-# which no Dibyt process serves yet, so its status requests fail.
+# Builds the Dibyt web dashboard and serves the static files with Nginx.
+# The dashboard calls the cloud API on its own origin (/api/v1), so this image works
+# only behind a proxy that sends /api and /share to the cloud service. The simpler
+# supported setup is to let the cloud serve the build itself (DASHBOARD_DIR, see
+# docs/operations/CLOUD.md). Cloud packaging is Phase 12.
 # Stage 1: Build dashboard assets
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /build
 

@@ -2,8 +2,9 @@
 #   dibyt-server     works: DFP/1 data plane (token handshake, manifest serving).
 #                    Needs ./deploy/compose/tokens (one token per line, >= 16 chars),
 #                    which is git-ignored. Without it the server refuses to start.
-#   dibyt-dashboard  preview page. The local API (port 9081) is loopback-only and is not
-#                    started here; run `dibyt-server` from an agent home to use it.
+#   dibyt-dashboard  static build of the web dashboard. It needs the cloud API on the same
+#                    origin (a proxy for /api and /share); the cloud is not in this file yet
+#                    (Phase 12). The cloud can also serve the dashboard itself (DASHBOARD_DIR).
 services:
   dibyt-server:
     build:
@@ -39,7 +40,7 @@ services:
     container_name: dibyt-dashboard
     restart: unless-stopped
     ports:
-      # Static dashboard page (placeholder, see status above)
+      # Static dashboard build (needs the cloud API on the same origin, see status above)
       - "127.0.0.1:3000:8080"
     security_opt:
       - no-new-privileges:true
