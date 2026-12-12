@@ -140,6 +140,7 @@ function deviceJson(r: Record<string, unknown>) {
   return {
     id: r.id, account_id: r.account_id, name: r.name, platform: r.platform, agent_version: r.agent_version,
     contract_version: r.contract_version, last_seen_at: iso(lastSeen), data_endpoint: r.data_endpoint ?? null,
+    data_fingerprint: r.data_fingerprint ?? null,
     online: lastSeen !== null && r.revoked_at === null && Date.now() - lastSeen.getTime() <= ONLINE_WINDOW_MS,
     created_at: iso(r.created_at), revoked_at: iso(r.revoked_at),
   };
@@ -383,14 +384,17 @@ async function revokeDevice(ctx: Context): Promise<Reply> {
 
 async function heartbeat(ctx: Context): Promise<Reply> {
   const d = device(ctx);
-  only(ctx.body, ['agent_version', 'data_endpoint']);
+  only(ctx.body, ['agent_version', 'data_endpoint', 'data_fingerprint']);
   const version = optionalText(ctx.body, 'agent_version', 32);
   const endpoint = optionalText(ctx.body, 'data_endpoint', 255);
   if (endpoint !== null && !/^[A-Za-z0-9.\-:[\]]+:\d{1,5}$/.test(endpoint)) throw badRequest('data_endpoint must be host:port');
+  const fingerprint = optionalText(ctx.body, 'data_fingerprint', 64);
+  if (fingerprint !== null && !/^[0-9a-f]{64}$/.test(fingerprint)) throw badRequest('data_fingerprint must be 64 lowercase hex digits');
   const { rows } = await ctx.db.query(
     `UPDATE devices SET last_seen_at = now(), agent_version = COALESCE($2, agent_version),
-       data_endpoint = COALESCE($3, data_endpoint) WHERE id = $1 RETURNING *`,
-    [d.deviceId, version, endpoint]);
+       data_endpoint = COALESCE($3, data_endpoint), data_fingerprint = COALESCE($4, data_fingerprint)
+     WHERE id = $1 RETURNING *`,
+    [d.deviceId, version, endpoint, fingerprint]);
   return { status: 200, body: { device: deviceJson(rows[0]), server_time: new Date().toISOString() } };
 }
 
@@ -827,7 +831,8 @@ async function findShare(db: Queryable, token: string, lock: boolean): Promise<R
   const { rows } = await db.query(
     `SELECT s.*, c.name, c.file_count, c.total_bytes, c.current_manifest_id, c.unpublished_at, c.publisher_device_id,
             c.updated_at AS collection_updated_at, d.name AS source_name, d.last_seen_at AS source_last_seen,
-            d.revoked_at AS source_revoked_at, d.data_endpoint AS source_endpoint, m.version AS current_version
+            d.revoked_at AS source_revoked_at, d.data_endpoint AS source_endpoint, d.data_fingerprint AS source_fingerprint,
+            m.version AS current_version
      FROM shares s JOIN collections c ON c.id = s.collection_id JOIN devices d ON d.id = c.publisher_device_id
      LEFT JOIN manifests m ON m.id = c.current_manifest_id
      WHERE s.token_hash = $1 ${lock ? 'FOR UPDATE OF s' : ''}`,
@@ -884,6 +889,7 @@ async function redeemShare(ctx: Context): Promise<Reply> {
     if (!source.online) throw conflict('the publisher is offline; try again when its Dibyt agent is running');
     if (!source.reachable) throw conflict('the publisher has no reachable address (advertise_endpoint is not set)');
     if (!s.current_manifest_id) throw conflict('nothing has been published in this collection yet');
+    if (!s.source_fingerprint) throw conflict('the publisher agent has not reported a TLS fingerprint; it must be updated');
     await client.query('UPDATE shares SET download_count = download_count + 1 WHERE id = $1', [s.id]);
     const grant = newToken('dgr');
     const grantId = `grt_${randomBytes(16).toString('hex')}`;
@@ -898,7 +904,8 @@ async function redeemShare(ctx: Context): Promise<Reply> {
     return {
       status: 201,
       body: { grant_id: grantId, grant_token: grant, expires_at: expires.toISOString(), collection_id: s.collection_id,
-              manifest_id: s.current_manifest_id, collection_name: s.name, source_endpoint: s.source_endpoint },
+              manifest_id: s.current_manifest_id, collection_name: s.name, source_endpoint: s.source_endpoint,
+              source_fingerprint: s.source_fingerprint },
     };
   });
 }

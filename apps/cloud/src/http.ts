@@ -76,12 +76,16 @@ export interface ServerOptions {
 
 // Fixed one-minute windows per key. In memory: limits are per instance.
 export class RateLimiter {
+  static readonly MAX_KEYS = 100_000;
   private readonly windows = new Map<string, { start: number; count: number }>();
   allow(key: string, perMinute: number, now = Date.now()): boolean {
     const w = this.windows.get(key);
     if (!w || now - w.start >= 60_000) {
-      if (this.windows.size > 100_000) {
-        this.windows.clear();
+      if (this.windows.size >= RateLimiter.MAX_KEYS) {
+        for (const [k, v] of this.windows) {
+          if (now - v.start >= 60_000) this.windows.delete(k); // drop finished windows first
+        }
+        if (this.windows.size >= RateLimiter.MAX_KEYS) this.windows.clear(); // bounded memory
       }
       this.windows.set(key, { start: now, count: 1 });
       return true;
@@ -182,7 +186,9 @@ function principalKey(p: Principal): string {
 export function createServer(router: Router, opts: ServerOptions): http.Server {
   const limiter = new RateLimiter();
 
-  return http.createServer(async (req, res) => {
+  // Slow or idle clients cannot hold connections open for long.
+  return http.createServer({ headersTimeout: 15_000, requestTimeout: 30_000, keepAliveTimeout: 5_000,
+                             maxHeaderSize: 16 * 1024 }, async (req, res) => {
     const requestId = `req_${randomUUID()}`;
     const send = (status: number, body: unknown, extra: Record<string, string> = {}, contentType?: string) => {
       const text = status === 204 ? '' : Buffer.isBuffer(body) ? body : contentType ? String(body) : JSON.stringify(body);
@@ -222,7 +228,9 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
         });
         return;
       }
-      const forwarded = opts.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '';
+      // The proxy appends the address it saw, so only the last entry is trustworthy;
+      // earlier entries come from the client and could be anything.
+      const forwarded = opts.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',').pop()!.trim() : '';
       const ip = forwarded || req.socket.remoteAddress || 'unknown';
 
       const found = router.match(req.method ?? '', url.pathname);

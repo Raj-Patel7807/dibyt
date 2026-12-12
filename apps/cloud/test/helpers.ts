@@ -15,7 +15,8 @@ export interface App {
   close: () => Promise<void>;
 }
 
-export async function startApp(opts: { authLimit?: number; dashboard?: (pathname: string) => StaticFile | null } = {}): Promise<App> {
+export async function startApp(opts: { authLimit?: number; trustProxy?: boolean;
+                                       dashboard?: (pathname: string) => StaticFile | null } = {}): Promise<App> {
   const adminUrl = process.env.TEST_DATABASE_URL;
   if (!adminUrl) throw new Error('set TEST_DATABASE_URL (see test/run-with-postgres.sh)');
   const name = `dibyt_test_${randomBytes(6).toString('hex')}`;
@@ -31,7 +32,7 @@ export async function startApp(opts: { authLimit?: number; dashboard?: (pathname
   const server = createServer(buildRouter(), {
     db,
     allowedOrigins: ['https://app.dibyt.test'],
-    trustProxy: false,
+    trustProxy: opts.trustProxy ?? false,
     authLimitPerMinute: opts.authLimit ?? 1000,
     defaultLimitPerMinute: 100000,
     dashboard: opts.dashboard,

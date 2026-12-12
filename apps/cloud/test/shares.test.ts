@@ -12,12 +12,16 @@ before(async () => { app = await startApp(); });
 after(async () => { await app.close(); });
 
 // A publisher whose online device published one collection and advertises an address.
-async function publisher(email: string, opts: { endpoint?: string | null } = {}) {
+const FINGERPRINT = 'ab'.repeat(32);
+
+async function publisher(email: string, opts: { endpoint?: string | null; fingerprint?: string | null } = {}) {
   const user = await signUp(app, email);
   const dev = await addDevice(app, user.access, 'studio-pc');
   const endpoint = opts.endpoint === undefined ? '203.0.113.7:9080' : opts.endpoint;
-  const hb = await call(app, 'POST', '/api/v1/agent/heartbeat',
-                        { token: dev.credential, body: endpoint ? { data_endpoint: endpoint } : {} });
+  const fingerprint = opts.fingerprint === undefined ? FINGERPRINT : opts.fingerprint;
+  const hb = await call(app, 'POST', '/api/v1/agent/heartbeat', {
+    token: dev.credential,
+    body: { ...(endpoint ? { data_endpoint: endpoint } : {}), ...(fingerprint ? { data_fingerprint: fingerprint } : {}) } });
   assert.equal(hb.status, 200);
   const collectionId = newId('collection');
   const manifestId = newId('manifest');
@@ -53,7 +57,7 @@ describe('share links', () => {
     assert.equal(res.body.source.reachable, true);
     assert.equal(res.body.share.downloads_left, 5);
     const text = JSON.stringify(res.body);
-    for (const secret of ['203.0.113.7', 'pub-view@example.com', p.dev.id, p.user.accountId, p.collectionId, s.token]) {
+    for (const secret of ['203.0.113.7', FINGERPRINT, 'pub-view@example.com', p.dev.id, p.user.accountId, p.collectionId, s.token]) {
       assert.ok(!text.includes(secret), `public lookup must not reveal ${secret}`);
     }
     assert.equal((await lookup('dsh_' + 'x'.repeat(43))).status, 404, 'an unknown token is simply not found');
@@ -68,6 +72,7 @@ describe('share links', () => {
     assert.equal(res.status, 201);
     assert.match(res.body.grant_token, /^dgr_/);
     assert.equal(res.body.source_endpoint, '203.0.113.7:9080', 'the address is given only to a redeemer');
+    assert.equal(res.body.source_fingerprint, FINGERPRINT, 'the receiver pins the publisher TLS certificate');
     assert.equal(res.body.collection_id, p.collectionId);
     assert.equal(res.body.manifest_id, p.manifestId);
 
@@ -139,6 +144,14 @@ describe('share links', () => {
     const r1 = await redeem(s1.token);
     assert.equal(r1.status, 409);
     assert.match(r1.body.error.message, /advertise_endpoint/);
+
+    const noTls = await publisher('pub-notls@example.com', { fingerprint: null });
+    const s0 = await share(noTls.user.access, noTls.collectionId);
+    const r0 = await redeem(s0.token);
+    assert.equal(r0.status, 409, 'no TLS fingerprint: no grant, so a receiver never connects unencrypted');
+    assert.match(r0.body.error.message, /fingerprint/);
+    const used = await app.db.query('SELECT download_count FROM shares WHERE id = $1', [s0.id]);
+    assert.equal(used.rows[0].download_count, 0);
 
     const offline = await publisher('pub-offline@example.com');
     const s2 = await share(offline.user.access, offline.collectionId);

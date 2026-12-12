@@ -14,7 +14,7 @@ after(async () => { await app.close(); });
 test('migrations are applied once and recorded', async () => {
   assert.deepEqual(await migrate(app.db), []);
   const { rows } = await app.db.query('SELECT version FROM schema_migrations ORDER BY version');
-  assert.deepEqual(rows.map((r) => r.version), [1, 2, 3]);
+  assert.deepEqual(rows.map((r) => r.version), [1, 2, 3, 4]);
 });
 
 test('an edited, already-applied migration is refused', async () => {

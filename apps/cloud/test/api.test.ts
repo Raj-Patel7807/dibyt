@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { newId } from '../src/ids.ts';
+import { RateLimiter } from '../src/http.ts';
 import { addDevice, call, signUp, startApp } from './helpers.ts';
 import type { App } from './helpers.ts';
 
@@ -77,6 +78,15 @@ describe('devices', () => {
     assert.equal(got.body.data_endpoint, '192.168.1.20:9080');
     const bad = await call(app, 'POST', '/api/v1/agent/heartbeat', { token: dev.credential, body: { data_endpoint: 'not an endpoint' } });
     assert.equal(bad.status, 400);
+    const fp = 'c0'.repeat(32);
+    assert.equal((await call(app, 'POST', '/api/v1/agent/heartbeat', { token: dev.credential, body: { data_fingerprint: fp } })).status, 200);
+    got = await call(app, 'GET', `/api/v1/devices/${dev.id}`, { token: user.access });
+    assert.equal(got.body.data_fingerprint, fp);
+    assert.equal(got.body.data_endpoint, '192.168.1.20:9080', 'fields left out keep their value');
+    for (const wrong of ['C0'.repeat(32), 'c0'.repeat(31), 'zz'.repeat(32)]) {
+      const res = await call(app, 'POST', '/api/v1/agent/heartbeat', { token: dev.credential, body: { data_fingerprint: wrong } });
+      assert.equal(res.status, 400, wrong);
+    }
 
     const rotated = await call(app, 'POST', `/api/v1/devices/${dev.id}/credentials`, { token: user.access });
     assert.equal(rotated.status, 200);
@@ -274,5 +284,29 @@ describe('rate limits', () => {
     } finally {
       await limited.close();
     }
+  });
+
+  test('behind a proxy, a client cannot dodge the limit with its own X-Forwarded-For', async () => {
+    const limited = await startApp({ authLimit: 2, trustProxy: true });
+    try {
+      const attempt = (forwarded: string) => call(limited, 'POST', '/api/v1/auth/login', {
+        body: { email: 'x@example.com', password: 'whatever whatever' }, headers: { 'X-Forwarded-For': forwarded } });
+      // The proxy appends the real client (198.51.100.9); the first entries are made up.
+      for (const fake of ['10.0.0.1', '10.0.0.2']) assert.equal((await attempt(`${fake}, 198.51.100.9`)).status, 401);
+      assert.equal((await attempt('10.0.0.3, 198.51.100.9')).status, 429, 'same real client: limited');
+      assert.equal((await attempt('198.51.100.10')).status, 401, 'another client has its own limit');
+    } finally {
+      await limited.close();
+    }
+  });
+
+  test('the limiter keeps memory bounded and drops finished windows first', () => {
+    const limiter = new RateLimiter();
+    const t0 = 1_000_000;
+    assert.equal(limiter.allow('busy', 1, t0), true);
+    assert.equal(limiter.allow('busy', 1, t0 + 1), false);
+    for (let i = 1; i < RateLimiter.MAX_KEYS; i++) limiter.allow(`old-${i}`, 5, t0 - 60_000);
+    assert.equal(limiter.allow('new', 5, t0 + 2), true);
+    assert.equal(limiter.allow('busy', 1, t0 + 3), false, 'an open window survives the clean-up');
   });
 });
