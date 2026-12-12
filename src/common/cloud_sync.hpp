@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,7 @@ struct SyncConfig {
     std::string device_id;
     std::string credential;
     std::string source_token;       // resumes a download from a server; empty = only local copies
+    std::string advertise_endpoint; // "host:port" receivers use to reach this agent's data plane; may be empty
     uint32_t poll_wait_seconds{15}; // how long the cloud may hold a command poll open
     size_t max_outbox{1000};        // queued events kept while offline; the oldest are dropped first
     size_t max_jobs{4};             // downloads resumed by commands at the same time
@@ -61,6 +63,11 @@ public:
     // Waits 1 s, 2 s, 4 s ... up to 60 s between failed rounds.
     void run(const std::atomic<bool>& stop);
 
+    // Checks a download grant that a receiver presented to this agent's data plane.
+    // True only when the cloud confirms it for this device; sets the allowed collection.
+    // Takes at most a few seconds (it runs inside a data-plane handshake).
+    [[nodiscard]] bool verify_grant(std::string_view token, std::string& out_collection_id);
+
     // Asks running downloads to pause and waits for them.
     void stop_jobs();
     // Waits for downloads started by commands (tests).
@@ -76,6 +83,7 @@ private:
     [[nodiscard]] core::ErrorCode call(std::string_view method, const std::string& path, const std::string& body,
                                        uint32_t wait_seconds, int& status, std::string& response,
                                        std::string& error);
+    [[nodiscard]] core::ErrorCode heartbeat(std::string& error);
     [[nodiscard]] core::ErrorCode push_collections(std::string& error);
     [[nodiscard]] core::ErrorCode push_transfers(std::string& error);
     [[nodiscard]] core::ErrorCode flush_events(std::string& error);
@@ -96,6 +104,7 @@ private:
     std::mutex state_mutex_; // command records and the event queue
     std::mutex jobs_mutex_;
     std::vector<std::unique_ptr<Job>> jobs_;
+    std::chrono::steady_clock::time_point next_heartbeat_{};
 };
 
 // Status for `dibyt cloud status`, read from the agent database.

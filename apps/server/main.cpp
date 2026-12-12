@@ -202,6 +202,7 @@ bool start_cloud(const std::filesystem::path& home_root, const dibyt::home::Home
         return false;
     }
     sync.device_id = home_config.cloud_device_id;
+    sync.advertise_endpoint = home_config.advertise_endpoint;
     sync.http.ca_file = home_config.cloud_ca_file;
     // Shorter polls make shutdown faster (used by tests); the default suits normal use.
     if (const auto wait = env_or_empty("DIBYT_CLOUD_POLL_SECONDS"); !wait.empty() &&
@@ -306,6 +307,18 @@ int main(int argc, char* argv[]) {
         db.close();
         return 2;
     }
+    // Optional cloud sync: outbound only. A broken link is reported, local mode keeps running.
+    // Created before the data plane, which asks it to check download grants.
+    std::unique_ptr<dibyt::cloud::CloudSync> cloud;
+    if (use_home && !home_config.cloud_url.empty()) {
+        if (start_cloud(home_root, home_config, db, cloud, error)) {
+            config.authorize_grant = [&cloud](std::string_view token, std::string& out_collection) {
+                return cloud->verify_grant(token, out_collection);
+            };
+        } else {
+            std::cerr << "Warning: cloud sync disabled: " << error << "\n";
+        }
+    }
     dibyt::server::DataPlaneServer server(db, config);
     if (auto err = server.start(); err != dibyt::core::ErrorCode::kOk) {
         std::cerr << "Error: cannot listen on " << config.bind_address << ":" << config.port << ": "
@@ -350,17 +363,11 @@ int main(int argc, char* argv[]) {
         std::cout << "local API on http://127.0.0.1:" << api.port() << "/api/v1\n" << std::flush;
     }
 
-    // Optional cloud sync: outbound only. A broken link is reported, local mode keeps running.
-    std::unique_ptr<dibyt::cloud::CloudSync> cloud;
     std::thread cloud_thread;
-    if (use_home && !home_config.cloud_url.empty()) {
-        if (start_cloud(home_root, home_config, db, cloud, error)) {
-            cloud_thread = std::thread([&cloud] { cloud->run(g_stop); });
-            std::cout << "cloud sync with " << home_config.cloud_url << " as " << home_config.cloud_device_id << "\n"
-                      << std::flush;
-        } else {
-            std::cerr << "Warning: cloud sync disabled: " << error << "\n";
-        }
+    if (cloud) {
+        cloud_thread = std::thread([&cloud] { cloud->run(g_stop); });
+        std::cout << "cloud sync with " << home_config.cloud_url << " as " << home_config.cloud_device_id << "\n"
+                  << std::flush;
     }
 
     while (!g_stop.load()) {
@@ -371,9 +378,9 @@ int main(int argc, char* argv[]) {
     if (cloud_thread.joinable()) {
         cloud_thread.join(); // returns within one command poll
     }
-    cloud.reset(); // pauses downloads started by cloud commands
     api.stop();
-    server.stop();
+    server.stop(); // no session can ask the cloud about a grant after this
+    cloud.reset(); // pauses downloads started by cloud commands
     db.close();
     dibyt::networking::shutdown_network_subsystem();
     return 0;

@@ -114,7 +114,7 @@ dibyt_apply_warnings(dibyt_api)
 
 # CLI client: `dibyt`.
 add_executable(dibyt apps/client/main.cpp apps/client/cli_parser.cpp)
-target_link_libraries(dibyt PRIVATE dibyt_common)
+target_link_libraries(dibyt PRIVATE dibyt_common dibyt_json)
 dibyt_apply_warnings(dibyt)
 
 # Server daemon: `dibyt-server`.
@@ -165,6 +165,8 @@ if(DIBYT_BUILD_TESTS)
     set_tests_properties(test_remote_transfer PROPERTIES TIMEOUT 120)
     dibyt_add_test(test_pause_resume tests/server/test_pause_resume.cpp dibyt_server)
     set_tests_properties(test_pause_resume PROPERTIES TIMEOUT 600)
+    dibyt_add_test(test_share_access tests/server/test_share_access.cpp dibyt_server)
+    set_tests_properties(test_share_access PROPERTIES TIMEOUT 120)
 
     # Two independent processes: `dibyt-server` serves a folder published with
     # `dibyt publish --db`, and `dibyt fetch` downloads it over TCP.

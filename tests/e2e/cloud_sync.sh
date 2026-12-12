@@ -3,7 +3,10 @@
 #   publish -> cloud link -> dibyt-server syncs (outbound only) -> the cloud shows
 #   the collection (totals, no file names) and a paused download -> a website
 #   "resume" command is delivered, acknowledged and completed by the agent ->
-#   the download finishes byte-exact -> revoking the device stops the sync.
+#   the download finishes byte-exact -> a share link is downloaded by a second agent
+#   that has no account (whole collection and selected files, directly from the
+#   publisher) -> revoking the link stops new and resumed downloads -> revoking the
+#   device stops the sync.
 #
 # Usage: cloud_sync.sh <dibyt> <dibyt-server> <apps/cloud folder>
 # Needs Node.js 22.18+ and DIBYT_CLOUD_E2E_DATABASE_URL (a PostgreSQL user that may
@@ -99,6 +102,7 @@ DATA_PORT=$((20000 + RANDOM % 30000))
 "$DIBYT" config set data_port "$DATA_PORT" --home "$H" > /dev/null
 "$DIBYT" config set api_port $((DATA_PORT + 1)) --home "$H" > /dev/null
 "$DIBYT" config set source_token_file "$H/token" --home "$H" > /dev/null
+"$DIBYT" config set advertise_endpoint "127.0.0.1:$DATA_PORT" --home "$H" > /dev/null
 SRC="$WORK/published"
 mkdir -p "$SRC/private-folder"
 head -c 201326599 /dev/urandom > "$SRC/big.bin"
@@ -161,7 +165,63 @@ for type in device.online collection.published transfer.created transfer.state_c
 done
 "$DIBYT" cloud status --home "$H" --json | grep -q '"last_error":""' || fail "cloud status shows an error"
 
-# 6. Revoking the device stops the sync; the agent keeps working locally.
+# 6. Share link: a receiver agent without any account downloads directly from the publisher.
+read -r status body < <(api POST "/api/v1/collections/$COLLECTION/shares" "$ACCESS" '{"max_downloads":5}')
+[[ "$status" == 201 ]] || fail "create share: $status $body"
+SHARE="$(field "$body" token)"
+SHARE_ID="$(field "$body" share.id)"
+read -r status body < <(api POST /api/v1/public/shares/lookup "" "{\"token\":\"$SHARE\"}")
+[[ "$status" == 200 ]] || fail "lookup: $status $body"
+[[ "$body" != *"127.0.0.1"* && "$body" != *"secret-name"* && "$body" != *"$WORK"* ]] \
+    || fail "public lookup reveals an address or path: $body"
+read -r status body < <(CLOUD="$CLOUD_URL" node -e 'const r=await fetch(process.env.CLOUD+"/share");console.log(r.status,r.headers.get("content-security-policy"))' --input-type=module)
+[[ "$status" == 200 && "$body" == *"frame-ancestors 'none'"* ]] || fail "share page: $status $body"
+
+R="$WORK/receiver"
+"$DIBYT" init --home "$R" > /dev/null
+"$DIBYT" fetch --home "$R" --share "$CLOUD_URL/share#$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_all" \
+    > "$WORK/share1.out" 2>&1 || fail "share download: $(cat "$WORK/share1.out")"
+cmp "$SRC/big.bin" "$WORK/shared_all/big.bin" || fail "shared big file differs"
+cmp "$SRC/private-folder/secret-name.txt" "$WORK/shared_all/private-folder/secret-name.txt" || fail "shared small file differs"
+
+"$DIBYT" fetch --home "$R" --share "$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_some" --files private-folder/ \
+    > "$WORK/share2.out" 2>&1 || fail "selected share download: $(cat "$WORK/share2.out")"
+[[ -f "$WORK/shared_some/private-folder/secret-name.txt" && ! -e "$WORK/shared_some/big.bin" ]] \
+    || fail "selection downloaded the wrong files"
+if "$DIBYT" fetch --home "$R" --share "$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_bad" --files ../etc/passwd \
+        > "$WORK/share3.out" 2>&1; then
+    fail "a path outside the manifest was accepted"
+fi
+
+# A share download paused part way, then the link is revoked: resume is refused by the publisher.
+DEST2="$WORK/shared_paused"
+"$DIBYT" fetch --home "$R" --share "$SHARE" --cloud "$CLOUD_URL" --dest "$DEST2" --workers 2 \
+    > "$WORK/share4.out" 2> "$WORK/share4.log" &
+FETCH_PID=$!
+for _ in $(seq 1 1000); do
+    [[ -n "$(find "$DEST2/.dibyt-staging" -name '*.part' -size +16M 2>/dev/null | head -n 1 || true)" ]] && break
+    kill -0 "$FETCH_PID" 2>/dev/null || fail "share fetch ended before it could be paused: $(cat "$WORK/share4.log")"
+    sleep 0.01
+done
+kill -INT "$FETCH_PID"
+set +e
+wait "$FETCH_PID"
+rc=$?
+set -e
+FETCH_PID=""
+[[ $rc -eq 5 ]] || fail "share fetch should exit 5 (paused), got $rc"
+SHARED_TRANSFER="$(sed -n 's/^Transfer \(trf_[0-9A-Z]*\) started.*/\1/p' "$WORK/share4.log" | head -n 1)"
+read -r status body < <(api POST "/api/v1/shares/$SHARE_ID/revoke" "$ACCESS")
+[[ "$status" == 200 ]] || fail "revoke share: $status $body"
+if "$DIBYT" resume --home "$R" --transfer "$SHARED_TRANSFER" > "$WORK/share5.out" 2>&1; then
+    fail "resume worked after the link was revoked"
+fi
+if "$DIBYT" fetch --home "$R" --share "$SHARE" --cloud "$CLOUD_URL" --dest "$WORK/shared_late" > "$WORK/share6.out" 2>&1; then
+    fail "a revoked link was accepted"
+fi
+grep -q "revoked" "$WORK/share6.out" || fail "revoked link message: $(cat "$WORK/share6.out")"
+
+# 7. Revoking the device stops the sync; the agent keeps working locally.
 read -r status body < <(api POST "/api/v1/devices/$DEVICE/revoke" "$ACCESS")
 [[ "$status" == 200 ]] || fail "revoke: $status $body"
 wait_for "cloud_unauthorized" 20 cat "$WORK/server.log"

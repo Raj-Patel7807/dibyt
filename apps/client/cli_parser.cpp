@@ -81,8 +81,19 @@ ExitCode parse_arguments(
             out_opts.token_file = args[++i];
         } else if (arg == "--home" && i + 1 < args.size()) {
             out_opts.home = args[++i];
-        } else if (arg == "--url" && i + 1 < args.size()) {
+        } else if ((arg == "--url" || arg == "--cloud") && i + 1 < args.size()) {
             out_opts.cloud_url = args[++i];
+        } else if (arg == "--share" && i + 1 < args.size()) {
+            out_opts.share = args[++i];
+        } else if (arg == "--files" && i + 1 < args.size()) {
+            const std::string list = args[++i];
+            for (size_t start = 0; start <= list.size();) {
+                const auto comma = std::min(list.find(',', start), list.size());
+                if (comma > start) {
+                    out_opts.files.push_back(list.substr(start, comma - start));
+                }
+                start = comma + 1;
+            }
         } else if (arg == "--device" && i + 1 < args.size()) {
             out_opts.device_id = args[++i];
         } else if (arg == "--credential-file" && i + 1 < args.size()) {
@@ -136,8 +147,14 @@ ExitCode parse_arguments(
         if (out_opts.dest_dir.empty()) {
             return fail("--dest <directory> is required for 'fetch'");
         }
-        if (out_opts.path.empty() == out_opts.collection_id.empty()) {
-            return fail("'fetch' needs exactly one source: --collection <id> (remote) or --path <dir> (local)");
+        const int sources = int(!out_opts.path.empty()) + int(!out_opts.collection_id.empty()) +
+                            int(!out_opts.share.empty());
+        if (sources != 1) {
+            return fail("'fetch' needs exactly one source: --share <link>, --collection <id> (remote) "
+                        "or --path <dir> (local)");
+        }
+        if (!out_opts.files.empty() && !out_opts.path.empty()) {
+            return fail("--files works with --share or --collection, not with --path");
         }
     } else if (cmd == "pause" || cmd == "resume" || cmd == "cancel" || cmd == "retry") {
         if (out_opts.transfer_id.empty()) {
@@ -189,10 +206,15 @@ void print_help(std::string_view subcommand) {
     if (subcommand == "fetch") {
         std::cout << "Usage: dibyt fetch --collection <col_id> --dest <dir> [--host <addr>] [--port <n>]\n"
                   << "                   [--token-file <file>] [--workers <N>] [--overwrite] [--json]\n"
+                  << "       dibyt fetch --share <link> --dest <dir> [--cloud <https://...>] [--files <a,dir/>]\n"
                   << "       dibyt fetch --path <src_dir> --dest <dir> [--workers <N>] [--overwrite] [--json]\n\n"
                   << "Download a published collection from a dibyt-server, or copy a local folder.\n"
                   << "Every file is checked against its SHA-256 before it appears in --dest.\n\n"
                   << "Options:\n"
+                  << "  --share <link>   Share link from the website (or just its dsh_... token). Downloads\n"
+                  << "                   directly from the publisher's agent; resume works without a token\n"
+                  << "  --cloud <url>    Cloud address for --share (default: cloud_url of this agent home)\n"
+                  << "  --files <list>   Comma-separated paths from the collection; 'dir/' selects a folder\n"
                   << "  --collection <id> Collection to download from the server\n"
                   << "  --host <addr>    Server address (default: 127.0.0.1)\n"
                   << "  --port <n>       Server port (default: 9080)\n"

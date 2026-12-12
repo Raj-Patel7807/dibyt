@@ -152,9 +152,10 @@ void DataPlaneServer::accept_loop() {
 
 void DataPlaneServer::run_session(uint64_t id, networking::TcpConnection conn) {
     std::string session_id;
+    std::string scope;
     uint32_t handshake_request_id = 0;
-    if (handshake(conn, session_id, handshake_request_id)) {
-        serve(conn, session_id, handshake_request_id);
+    if (handshake(conn, session_id, handshake_request_id, scope)) {
+        serve(conn, session_id, handshake_request_id, scope);
         log(LogLevel::kInfo, "session.closed", "", session_id);
     }
     {
@@ -170,7 +171,7 @@ void DataPlaneServer::run_session(uint64_t id, networking::TcpConnection conn) {
 }
 
 bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& out_session_id,
-                                uint32_t& out_request_id) {
+                                uint32_t& out_request_id, std::string& out_scope) {
     networking::SocketConfig socket_config;
     socket_config.timeout = config_.handshake_timeout;
     (void)conn.configure_options(socket_config);
@@ -202,7 +203,11 @@ bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& ou
         log(LogLevel::kWarn, "handshake.failed", "unsupported protocol version");
         return false;
     }
-    if (!config_.authenticate(req.token)) {
+    out_scope.clear();
+    const bool allowed = config_.authenticate(req.token) ||
+                         (config_.authorize_grant && config_.authorize_grant(req.token, out_scope) &&
+                          !out_scope.empty());
+    if (!allowed) {
         send_error(conn, request_id, ErrorCode::kUnauthorized, "invalid access token");
         log(LogLevel::kWarn, "handshake.unauthorized", "client=" + printable(req.client_name));
         return false;
@@ -224,7 +229,7 @@ bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& ou
 }
 
 void DataPlaneServer::serve(networking::TcpConnection& conn, const std::string& session_id,
-                            uint32_t last_request_id) {
+                            uint32_t last_request_id, const std::string& scope) {
     networking::SocketConfig socket_config;
     socket_config.timeout = config_.idle_timeout;
     (void)conn.configure_options(socket_config);
@@ -255,10 +260,10 @@ void DataPlaneServer::serve(networking::TcpConnection& conn, const std::string& 
                 response = protocol::make_frame(MessageType::kHeartbeat, request_id, {});
                 break;
             case MessageType::kManifestReq:
-                response = manifest_response(frame);
+                response = manifest_response(frame, scope);
                 break;
             case MessageType::kChunkReq:
-                response = chunk_response(frame, source);
+                response = chunk_response(frame, source, scope);
                 break;
             case MessageType::kErrorAbort:
                 return; // peer is closing
@@ -273,7 +278,7 @@ void DataPlaneServer::serve(networking::TcpConnection& conn, const std::string& 
     }
 }
 
-Frame DataPlaneServer::manifest_response(const Frame& request) {
+Frame DataPlaneServer::manifest_response(const Frame& request, const std::string& scope) {
     const uint32_t request_id = request.header.request_id;
     protocol::ManifestRequest req;
     if (protocol::decode(request.payload, req) != ErrorCode::kOk) {
@@ -283,7 +288,10 @@ Frame DataPlaneServer::manifest_response(const Frame& request) {
     storage::CollectionRecord collection;
     storage::ManifestRecord manifest;
     std::vector<storage::ManifestFileRecord> files;
-    auto err = db_.get_collection(core::CollectionId(req.collection_id), collection);
+    // A grant session sees only its collection; any other ID reads as "not found".
+    auto err = !scope.empty() && req.collection_id != scope
+                   ? ErrorCode::kNotFound
+                   : db_.get_collection(core::CollectionId(req.collection_id), collection);
     if (err == ErrorCode::kOk) {
         err = db_.get_latest_manifest(collection.id, manifest);
     }
@@ -314,13 +322,17 @@ Frame DataPlaneServer::manifest_response(const Frame& request) {
     return protocol::make_frame(MessageType::kManifestResp, request_id, std::move(payload));
 }
 
-ErrorCode DataPlaneServer::open_source(const protocol::ChunkRequest& request, SourceFile& out) {
+ErrorCode DataPlaneServer::open_source(const protocol::ChunkRequest& request, SourceFile& out,
+                                      const std::string& scope) {
     storage::ManifestFileRecord file;
     storage::ManifestRecord manifest;
     storage::CollectionRecord collection;
     auto err = db_.get_manifest_file(request.manifest_id, request.relative_path, file);
     if (err == ErrorCode::kOk) {
         err = db_.get_manifest(request.manifest_id, manifest);
+    }
+    if (err == ErrorCode::kOk && !scope.empty() && manifest.collection_id.value() != scope) {
+        err = ErrorCode::kNotFound;
     }
     if (err == ErrorCode::kOk) {
         err = db_.get_collection(manifest.collection_id, collection);
@@ -358,7 +370,7 @@ ErrorCode DataPlaneServer::open_source(const protocol::ChunkRequest& request, So
     return ErrorCode::kOk;
 }
 
-Frame DataPlaneServer::chunk_response(const Frame& request, SourceFile& source) {
+Frame DataPlaneServer::chunk_response(const Frame& request, SourceFile& source, const std::string& scope) {
     const uint32_t request_id = request.header.request_id;
     protocol::ChunkRequest req;
     if (protocol::decode(request.payload, req) != ErrorCode::kOk) {
@@ -368,7 +380,7 @@ Frame DataPlaneServer::chunk_response(const Frame& request, SourceFile& source) 
     if (!source.in.is_open() || source.manifest_id != req.manifest_id ||
         source.relative_path != req.relative_path) {
         source = SourceFile{};
-        switch (open_source(req, source)) {
+        switch (open_source(req, source, scope)) {
             case ErrorCode::kOk:
                 break;
             case ErrorCode::kNotFound:

@@ -79,6 +79,20 @@ int main() {
         dibyt::cli::CommandOptions local;
         assert(parse({"dibyt", "fetch", "--path", "src", "--dest", "out"}, local) == dibyt::cli::ExitCode::kSuccess);
 
+        // 5b. fetch --share with --cloud and a --files selection
+        dibyt::cli::CommandOptions share;
+        assert(parse({"dibyt", "fetch", "--share", "https://c.example/share#dsh_X", "--cloud", "https://c.example",
+                      "--files", "docs/,,big.bin", "--dest", "out"},
+                     share) == dibyt::cli::ExitCode::kSuccess);
+        assert(share.share == "https://c.example/share#dsh_X" && share.cloud_url == "https://c.example");
+        assert((share.files == std::vector<std::string>{"docs/", "big.bin"}));
+        dibyt::cli::CommandOptions share_and_collection;
+        assert(parse({"dibyt", "fetch", "--share", "dsh_X", "--collection", "col_X", "--dest", "out"},
+                     share_and_collection) == dibyt::cli::ExitCode::kUsageError);
+        dibyt::cli::CommandOptions files_with_path;
+        assert(parse({"dibyt", "fetch", "--path", "src", "--files", "a", "--dest", "out"}, files_with_path) ==
+               dibyt::cli::ExitCode::kUsageError);
+
         // 6. pause / resume / cancel / retry need --transfer; --dest is optional
         //    (the agent home remembers where each transfer lives)
         for (const char* command : {"pause", "resume", "cancel", "retry"}) {

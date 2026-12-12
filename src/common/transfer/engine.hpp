@@ -26,6 +26,9 @@ struct EngineConfig {
     OverwritePolicy overwrite_policy{OverwritePolicy::kDisallow};
     // Called once the transfer is recorded (new or resumed), before any byte moves.
     std::function<void(const core::SessionId&)> on_started;
+    // Remote fetch only: download just these manifest paths ("dir/" selects a folder).
+    // Empty = every file. A path that is not in the manifest is an error.
+    std::vector<std::string> only_paths;
 };
 
 // How a run ended when it returned kOk.

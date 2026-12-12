@@ -204,13 +204,25 @@ ErrorCode set_value(HomeConfig& config, std::string_view key, std::string_view v
         config.cloud_device_id = std::string(value);
         return ErrorCode::kOk;
     }
+    if (key == "advertise_endpoint") {
+        const auto colon = value.rfind(':');
+        uint16_t port = 0;
+        if (!value.empty() && (colon == std::string_view::npos || colon == 0 ||
+                               value.find_first_of(" \t,/") != std::string_view::npos ||
+                               !parse_port(value.substr(colon + 1), port))) {
+            out_error = "advertise_endpoint must be host:port, for example 203.0.113.7:9080";
+            return ErrorCode::kInvalidArgument;
+        }
+        config.advertise_endpoint = std::string(value);
+        return ErrorCode::kOk;
+    }
     if (key == "cloud_ca_file" || key == "source_token_file") {
         (key == "cloud_ca_file" ? config.cloud_ca_file : config.source_token_file) = std::string(value);
         return ErrorCode::kOk;
     }
     out_error = "unknown setting '" + std::string(key) +
                 "' (data_bind, data_port, api_port, api_origins, cloud_url, cloud_device_id, cloud_ca_file, "
-                "source_token_file)";
+                "source_token_file, advertise_endpoint)";
     return ErrorCode::kInvalidArgument;
 }
 
@@ -222,7 +234,8 @@ std::vector<std::pair<std::string, std::string>> entries(const HomeConfig& confi
             {"cloud_url", config.cloud_url},
             {"cloud_device_id", config.cloud_device_id},
             {"cloud_ca_file", config.cloud_ca_file},
-            {"source_token_file", config.source_token_file}};
+            {"source_token_file", config.source_token_file},
+            {"advertise_endpoint", config.advertise_endpoint}};
 }
 
 ErrorCode write_secret(const std::filesystem::path& file, std::string_view value) {

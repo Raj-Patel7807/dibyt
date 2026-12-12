@@ -18,6 +18,38 @@ using TS = core::contract::TransferState;
 
 namespace {
 
+// Keeps only the selected files ("dir/" keeps everything under dir). False, with the
+// first selection that matched nothing, when a selection is not in the manifest.
+bool keep_selected(manifest::Manifest& manifest, const std::vector<std::string>& selection, std::string& out_unknown) {
+    std::vector<bool> used(selection.size(), false);
+    std::vector<manifest::FileEntry> kept;
+    uint64_t total = 0;
+    for (auto& file : manifest.files) {
+        bool keep = false;
+        for (size_t i = 0; i < selection.size(); ++i) {
+            const auto& s = selection[i];
+            const bool folder = !s.empty() && s.back() == '/';
+            if (folder ? file.relative_path.rfind(s, 0) == 0 : file.relative_path == s) {
+                used[i] = true;
+                keep = true;
+            }
+        }
+        if (keep) {
+            total += file.size_bytes;
+            kept.push_back(std::move(file));
+        }
+    }
+    for (size_t i = 0; i < selection.size(); ++i) {
+        if (!used[i]) {
+            out_unknown = selection[i];
+            return false;
+        }
+    }
+    manifest.files = std::move(kept);
+    manifest.total_size_bytes = total;
+    return true;
+}
+
 // A held lease is renewed well before it expires (scheduler default TTL: 15 s).
 constexpr auto kLeaseRenewInterval = std::chrono::seconds(5);
 // How often a running transfer looks for pause/cancel requests from other processes.
@@ -227,6 +259,11 @@ ErrorCode TransferEngine::execute_remote_transfer(
         last_remote_error_ = "the server sent an unsafe or invalid manifest";
         return err;
     }
+    // Selection is checked against the manifest only: nothing outside it can be asked for.
+    if (std::string unknown; !config_.only_paths.empty() && !keep_selected(out_manifest, config_.only_paths, unknown)) {
+        last_remote_error_ = "not in this collection: " + unknown;
+        return ErrorCode::kInvalidArgument;
+    }
 
     storage::TransferRecord transfer;
     transfer.collection_id = response.collection_id;
@@ -360,6 +397,16 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
     std::vector<storage::TaskRecord> tasks;
     if (auto err = db_.list_session_tasks(transfer_id, tasks); err != ErrorCode::kOk) {
         return err;
+    }
+    // A download of selected files has tasks for those files only; resume the same set.
+    if (remote) {
+        std::vector<std::string> task_paths;
+        for (const auto& task : tasks) {
+            task_paths.push_back(task.relative_path);
+        }
+        if (std::string unknown; !keep_selected(out_manifest, task_paths, unknown)) {
+            return ErrorCode::kSourceMutated;
+        }
     }
     expected_sha256_.clear();
     std::unordered_map<std::string, uint64_t> sizes;

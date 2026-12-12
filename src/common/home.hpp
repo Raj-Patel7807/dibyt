@@ -26,6 +26,9 @@ struct HomeConfig {
     std::string cloud_device_id;
     std::string cloud_ca_file;     // extra trusted CA for the cloud (PEM); empty = system store
     std::string source_token_file; // token used when a cloud command resumes a download from a server
+    // "host:port" that receivers of your share links use to reach this agent's data port
+    // (a LAN or public address, or a port forward). Empty = share links cannot be downloaded.
+    std::string advertise_endpoint;
 };
 
 struct HomePaths {

@@ -32,6 +32,9 @@ struct ServerConfig {
     std::chrono::milliseconds idle_timeout{30000};
     // Returns true for a valid access token. Required; the token is never logged.
     std::function<bool(std::string_view token)> authenticate;
+    // Optional: checks a token that is not a local access token (a cloud download grant).
+    // On success it sets the one collection this session may read.
+    std::function<bool(std::string_view token, std::string& out_collection_id)> authorize_grant;
 };
 
 // Data-plane TCP server: accepts bounded concurrent sessions, performs the DFP/1
@@ -80,13 +83,16 @@ private:
     void accept_loop();
     void run_session(uint64_t id, networking::TcpConnection conn);
     // On success, out_request_id is the handshake's id; later ids must exceed it.
+    // out_scope: empty = every published collection; otherwise the only collection allowed.
     [[nodiscard]] bool handshake(networking::TcpConnection& conn, std::string& out_session_id,
-                                 uint32_t& out_request_id);
+                                 uint32_t& out_request_id, std::string& out_scope);
     void serve(networking::TcpConnection& conn, const std::string& session_id,
-               uint32_t last_request_id);
-    [[nodiscard]] protocol::Frame manifest_response(const protocol::Frame& request);
-    [[nodiscard]] protocol::Frame chunk_response(const protocol::Frame& request, SourceFile& source);
-    [[nodiscard]] core::ErrorCode open_source(const protocol::ChunkRequest& request, SourceFile& out);
+               uint32_t last_request_id, const std::string& scope);
+    [[nodiscard]] protocol::Frame manifest_response(const protocol::Frame& request, const std::string& scope);
+    [[nodiscard]] protocol::Frame chunk_response(const protocol::Frame& request, SourceFile& source,
+                                                 const std::string& scope);
+    [[nodiscard]] core::ErrorCode open_source(const protocol::ChunkRequest& request, SourceFile& out,
+                                              const std::string& scope);
     void reap_finished_sessions();
 
     storage::Database& db_;

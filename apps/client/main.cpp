@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -9,6 +10,8 @@
 #include <fstream>
 #include <thread>
 #include <vector>
+#include <nlohmann/json.hpp>
+
 #include "cli_parser.hpp"
 #include "common/config.hpp"
 #include "common/contracts.hpp"
@@ -248,6 +251,7 @@ dibyt::transfer::EngineConfig engine_config(const dibyt::cli::CommandOptions& op
     config.overwrite_policy = opts.overwrite ? dibyt::transfer::OverwritePolicy::kOverwrite
                                              : dibyt::transfer::OverwritePolicy::kDisallow;
     const std::string dest = opts.dest_dir;
+    config.only_paths = opts.files;
     config.on_started = [dest, agent_db](const dibyt::core::SessionId& id) {
         if (agent_db != nullptr && dibyt::local::register_transfer(*agent_db, id, dest) != dibyt::core::ErrorCode::kOk) {
             std::cerr << "Warning: could not record the transfer in the agent database\n";
@@ -414,6 +418,94 @@ int run_cloud(const dibyt::cli::CommandOptions& opts) {
     return exit_with(dibyt::cli::ExitCode::kSuccess);
 }
 
+// A share download keeps its grant token next to its state, so `dibyt resume` works
+// without any token option. The file is owner-only and removed with the staging folder.
+std::filesystem::path grant_file(const std::filesystem::path& dest) {
+    return dest / ".dibyt-staging" / "grant_token";
+}
+
+struct ShareGrant {
+    std::string host;
+    uint16_t port{0};
+    std::string collection_id;
+    std::string collection_name;
+    std::string token;
+};
+
+// Asks the cloud to turn a share link into a short-lived grant for a direct download
+// from the publisher's agent. Prints the cloud's reason when the link cannot be used.
+int redeem_share(const dibyt::cli::CommandOptions& opts, ShareGrant& out) {
+    namespace net = dibyt::networking;
+    using dibyt::core::ErrorCode;
+    std::string share = opts.share;
+    if (const auto hash = share.find('#'); hash != std::string::npos) {
+        share = share.substr(hash + 1);
+    }
+    const auto root = dibyt::home::resolve(opts.home);
+    dibyt::home::HomeConfig home;
+    std::string error;
+    (void)dibyt::home::load_config(root, home, error); // no home is fine: a receiver needs no account
+    const std::string cloud_url = !opts.cloud_url.empty() ? opts.cloud_url : home.cloud_url;
+    if (cloud_url.empty()) {
+        std::cerr << "Error: which cloud? Pass --cloud <https://...> (shown on the share page)\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    net::HttpUrl url;
+    if (net::parse_http_url(cloud_url, url, error) != ErrorCode::kOk) {
+        std::cerr << "Error: " << error << "\n";
+        return exit_with(dibyt::cli::ExitCode::kUsageError);
+    }
+    // A linked agent identifies itself; links that need a signed-in receiver require it.
+    std::string credential;
+    if (!home.cloud_url.empty() && home.cloud_url == cloud_url) {
+        (void)dibyt::home::read_token(dibyt::home::paths_for(root).cloud_credential, credential);
+    }
+    net::HttpClientConfig http;
+    http.ca_file = !opts.ca_file.empty() ? opts.ca_file : home.cloud_ca_file;
+    http.timeout = std::chrono::milliseconds(15000);
+    net::HttpResponse response;
+    const std::string body = nlohmann::json{{"token", share}}.dump();
+    if (net::http_request(url, {"POST", "/api/v1/public/shares/redeem", credential, body}, http, response, error) !=
+        ErrorCode::kOk) {
+        std::cerr << "Error: cannot reach the cloud: " << error << "\n";
+        return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+    }
+    const auto reply = nlohmann::json::parse(response.body, nullptr, false);
+    const auto text = [&reply](const char* key) {
+        return reply.is_object() && reply.contains(key) && reply[key].is_string() ? reply[key].get<std::string>()
+                                                                                 : std::string();
+    };
+    if (response.status != 201) {
+        std::string reason = "HTTP " + std::to_string(response.status);
+        if (reply.is_object() && reply.contains("error") && reply["error"].is_object() &&
+            reply["error"].contains("message") && reply["error"]["message"].is_string()) {
+            reason = reply["error"]["message"].get<std::string>();
+        }
+        std::cerr << "Error: the share link cannot be used: " << reason << "\n";
+        return exit_with(response.status == 409 ? dibyt::cli::ExitCode::kNetworkFailure
+                                                : dibyt::cli::ExitCode::kUsageError);
+    }
+    const std::string endpoint = text("source_endpoint");
+    out.collection_id = text("collection_id");
+    out.collection_name = text("collection_name");
+    out.token = text("grant_token");
+    const auto colon = std::min(endpoint.rfind(':'), endpoint.size());
+    uint32_t port = 0;
+    const char* end = endpoint.data() + endpoint.size();
+    const auto [ptr, ec] = std::from_chars(endpoint.data() + std::min(colon + 1, endpoint.size()), end, port);
+    if (colon == endpoint.size() || ec != std::errc{} || ptr != end || port == 0 || port > 65535 || out.token.empty() ||
+        !dibyt::core::contract::is_valid_id(dibyt::core::contract::IdKind::kCollection, out.collection_id)) {
+        std::cerr << "Error: the cloud sent an incomplete grant\n";
+        return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+    }
+    out.host = endpoint.substr(0, colon);
+    if (out.host.size() > 2 && out.host.front() == '[' && out.host.back() == ']') {
+        out.host = out.host.substr(1, out.host.size() - 2);
+    }
+    out.port = static_cast<uint16_t>(port);
+    return kOk;
+}
+
 // True when something accepts TCP connections on host:port.
 bool port_open(const std::string& host, uint16_t port) {
     dibyt::networking::TcpConnection conn;
@@ -560,10 +652,24 @@ int main(int argc, char* argv[]) {
     }
 
     if (opts.command == "fetch") {
-        const bool remote = !opts.collection_id.empty();
+        const bool shared = !opts.share.empty();
+        const bool remote = !opts.collection_id.empty() || shared;
         std::string token;
         std::string token_error;
-        if (remote && !read_token(opts.token_file, token, token_error)) {
+        ShareGrant grant;
+        if (shared) {
+            if (!dibyt::networking::init_network_subsystem()) {
+                std::cerr << "Error: cannot initialise networking\n";
+                return exit_with(dibyt::cli::ExitCode::kNetworkFailure);
+            }
+            if (int rc = redeem_share(opts, grant); rc != kOk) {
+                return rc;
+            }
+            token = grant.token;
+            if (!opts.quiet) {
+                std::cerr << "Downloading \"" << grant.collection_name << "\" directly from the publisher\n";
+            }
+        } else if (remote && !read_token(opts.token_file, token, token_error)) {
             std::cerr << "Error: " << token_error << "\n";
             return static_cast<int>(dibyt::cli::ExitCode::kUsageError);
         }
@@ -599,11 +705,15 @@ int main(int argc, char* argv[]) {
                 return static_cast<int>(dibyt::cli::ExitCode::kNetworkFailure);
             }
             dibyt::transfer::RemoteEndpoint endpoint;
-            endpoint.host = opts.host;
-            endpoint.port = opts.port;
+            endpoint.host = shared ? grant.host : opts.host;
+            endpoint.port = shared ? grant.port : opts.port;
             endpoint.token = token;
+            if (shared && dibyt::home::write_secret(grant_file(opts.dest_dir), token) != dibyt::core::ErrorCode::kOk) {
+                std::cerr << "Warning: could not save the grant; 'dibyt resume' will need --token-file\n";
+            }
+            const std::string collection = shared ? grant.collection_id : opts.collection_id;
             transfer_err = run_pausable(engine, [&] {
-                return engine.execute_remote_transfer(endpoint, opts.collection_id, opts.dest_dir, manifest);
+                return engine.execute_remote_transfer(endpoint, collection, opts.dest_dir, manifest);
             });
             dibyt::networking::shutdown_network_subsystem();
         } else {
@@ -673,7 +783,11 @@ int main(int argc, char* argv[]) {
         std::string token;
         std::string token_error;
         const bool remote = !record.manifest_id.empty();
-        if (remote && !read_token(opts.token_file, token, token_error)) {
+        // A share download saved its grant; use it when no token is given.
+        const bool have_grant = opts.token_file.empty() &&
+                                dibyt::observability::get_env_var("DIBYT_ACCESS_TOKEN").value_or("").empty() &&
+                                dibyt::home::read_token(grant_file(opts.dest_dir), token) == dibyt::core::ErrorCode::kOk;
+        if (remote && !have_grant && !read_token(opts.token_file, token, token_error)) {
             std::cerr << "Error: " << token_error << "\n";
             return exit_with(dibyt::cli::ExitCode::kUsageError);
         }

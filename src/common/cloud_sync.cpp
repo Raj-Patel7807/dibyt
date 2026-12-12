@@ -87,7 +87,9 @@ CloudSync::~CloudSync() {
 ErrorCode CloudSync::call(std::string_view method, const std::string& path, const std::string& body,
                           uint32_t wait_seconds, int& status, std::string& response, std::string& error) {
     auto http = config_.http;
-    http.timeout = std::max(http.timeout, std::chrono::milliseconds((wait_seconds + 15) * 1000));
+    if (wait_seconds > 0) {
+        http.timeout = std::max(http.timeout, std::chrono::milliseconds((wait_seconds + 15) * 1000));
+    }
     networking::HttpRequest request{std::string(method), "/api/v1" + path, config_.credential, body};
     networking::HttpResponse reply;
     if (auto err = networking::http_request(config_.url, request, http, reply, error); err != ErrorCode::kOk) {
@@ -109,6 +111,53 @@ ErrorCode CloudSync::call(std::string_view method, const std::string& path, cons
 }
 
 // ---- Local state -> cloud -----------------------------------------------------------
+
+// Tells the cloud which address receivers should use. Polls already keep the device
+// "online"; this only needs to run now and then.
+ErrorCode CloudSync::heartbeat(std::string& error) {
+    if (std::chrono::steady_clock::now() < next_heartbeat_) {
+        return ErrorCode::kOk;
+    }
+    json body = {{"agent_version", core::kProductVersion}};
+    if (!config_.advertise_endpoint.empty()) {
+        body["data_endpoint"] = config_.advertise_endpoint;
+    }
+    int status = 0;
+    std::string response;
+    if (auto err = call("POST", "/agent/heartbeat", body.dump(), 0, status, response, error); err != ErrorCode::kOk) {
+        return err;
+    }
+    if (status != 200) {
+        log(observability::LogLevel::kWarn, "cloud_heartbeat_refused", "HTTP " + std::to_string(status) + " " + response);
+    }
+    next_heartbeat_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+    return ErrorCode::kOk;
+}
+
+bool CloudSync::verify_grant(std::string_view token, std::string& out_collection_id) {
+    out_collection_id.clear();
+    if (token.substr(0, 4) != "dgr_" || token.size() > 200) {
+        return false; // not a grant: never send other secrets to the cloud
+    }
+    auto http = config_.http;
+    http.timeout = std::chrono::milliseconds(4000);
+    networking::HttpResponse reply;
+    std::string error;
+    const networking::HttpRequest request{"POST", "/api/v1/agent/grants/verify", config_.credential,
+                                          json{{"token", token}}.dump()};
+    if (networking::http_request(config_.url, request, http, reply, error) != ErrorCode::kOk || reply.status != 200) {
+        log(observability::LogLevel::kWarn, "grant_refused",
+            error.empty() ? "HTTP " + std::to_string(reply.status) : error);
+        return false;
+    }
+    const std::string collection = text_of(parse_object(reply.body), "collection_id");
+    if (!contract::is_valid_id(contract::IdKind::kCollection, collection)) {
+        return false;
+    }
+    out_collection_id = collection;
+    log(observability::LogLevel::kInfo, "grant_accepted", "download grant for " + collection);
+    return true;
+}
 
 // Both push functions first record local changes and queue their events (no network
 // needed, so activity during an outage is kept), then send what the cloud has not
@@ -603,7 +652,8 @@ ErrorCode CloudSync::report_commands(std::string& error) {
 ErrorCode CloudSync::sync_once(uint32_t wait_seconds, std::string& error) {
     error.clear();
     // Collections and transfers first: they record local changes even when offline.
-    auto err = push_collections(error);
+    auto err = heartbeat(error);
+    if (const auto collections = push_collections(error); err == ErrorCode::kOk) err = collections;
     if (const auto transfers = push_transfers(error); err == ErrorCode::kOk) err = transfers;
     if (err == ErrorCode::kOk) err = report_commands(error);
     if (err == ErrorCode::kOk) err = flush_events(error);
