@@ -1,0 +1,25 @@
+# Dibyt cloud control plane (apps/cloud): accounts, devices and metadata. No file bytes.
+# Runs the TypeScript sources directly with Node 24 (no build step), as a non-root user.
+# Settings come from the environment and are checked at start (apps/cloud/src/config.ts).
+FROM node:24-alpine AS deps
+WORKDIR /app
+COPY apps/cloud/package.json apps/cloud/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+
+FROM node:24-alpine AS runtime
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8080
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY apps/cloud/package.json ./
+COPY apps/cloud/src ./src
+COPY apps/cloud/migrations ./migrations
+COPY apps/cloud/public ./public
+
+# Files stay owned by root, so the service cannot change its own code.
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+CMD ["node", "src/main.ts"]

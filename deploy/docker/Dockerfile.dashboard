@@ -1,27 +1,18 @@
-# Builds the Dibyt web dashboard and serves the static files with Nginx.
-# The dashboard calls the cloud API on its own origin (/api/v1), so this image works
-# only behind a proxy that sends /api and /share to the cloud service. The simpler
-# supported setup is to let the cloud serve the build itself (DASHBOARD_DIR, see
-# docs/operations/CLOUD.md). Cloud packaging is Phase 12.
-# Stage 1: Build dashboard assets
+# Dibyt web front end: the built dashboard served by unprivileged Nginx, which also sends
+# /api, /share and /health to the cloud service (named "cloud", port 8080). See
+# deploy/docker/nginx/default.conf and docker-compose.yml.
 FROM node:24-alpine AS builder
-
 WORKDIR /build
-
-COPY apps/dashboard/package*.json ./
+COPY apps/dashboard/package.json apps/dashboard/package-lock.json ./
 RUN npm ci
-
 COPY apps/dashboard ./
 RUN npm run build
 
-# Stage 2: Serve via unprivileged Nginx
 FROM nginxinc/nginx-unprivileged:alpine-slim AS runtime
-
+COPY deploy/docker/nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY deploy/docker/nginx/proxy.conf deploy/docker/nginx/security-headers.conf /etc/nginx/snippets/
 COPY --from=builder /build/dist /usr/share/nginx/html
-
 EXPOSE 8080
-
-HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
-    CMD wget -qO- http://localhost:8080/ || exit 1
-
+HEALTHCHECK --interval=10s --timeout=3s --retries=3 \
+    CMD wget -qO /dev/null http://127.0.0.1:8080/ || exit 1
 CMD ["nginx", "-g", "daemon off;"]

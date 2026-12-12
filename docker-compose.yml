@@ -1,55 +1,108 @@
-# Status:
-#   dibyt-server     works: DFP/1 data plane over TLS (token handshake, manifest and file serving).
-#                    Needs ./deploy/compose/tokens (one token per line, >= 16 chars),
-#                    which is git-ignored. Without it the server refuses to start.
-#   dibyt-dashboard  static build of the web dashboard. It needs the cloud API on the same
-#                    origin (a proxy for /api and /share); the cloud is not in this file yet
-#                    (Phase 12). The cloud can also serve the dashboard itself (DASHBOARD_DIR).
+# Dibyt cloud: PostgreSQL, the cloud API and the web front end, each in its own container.
+# File bytes never reach these services. The local agent is not part of this file: it runs
+# on the publisher's machine (or as the self-hosted host in deploy/compose/self-hosted.yml).
+#
+#   install -d -m 700 deploy/compose/secrets
+#   openssl rand -hex 32 > deploy/compose/secrets/postgres_password   # git-ignored
+#   docker compose up -d --build
+#
+# The web front end listens on 127.0.0.1:8080 (DIBYT_WEB_PORT). Put a TLS proxy for your
+# domain in front of it. Full guide: docs/operations/DEPLOYMENT.md.
+name: dibyt
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
 services:
-  dibyt-server:
+  db:
+    <<: *hardening
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dibyt
+      POSTGRES_DB: dibyt
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dibyt", "-d", "dibyt"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+
+  cloud:
+    <<: *hardening
     build:
       context: .
-      dockerfile: Dockerfile
-    image: ghcr.io/rajpatel/dibyt-server:latest
-    container_name: dibyt-server
-    restart: unless-stopped
-    ports:
-      # TCP data plane (DFP/1 inside TLS 1.3): loopback only; widen deliberately.
-      # Receivers pin the "TLS fingerprint" line from `docker logs dibyt-server`.
-      - "127.0.0.1:9080:9080"
-    volumes:
-      # Persistent storage: SQLite state database written by `dibyt publish --db`
-      - dibyt_data:/var/lib/dibyt
-      # Access tokens (not in git)
-      - ./deploy/compose/tokens:/etc/dibyt/tokens:ro
-    env_file:
-      - ./deploy/compose/config/dibyt.env
+      dockerfile: deploy/docker/Dockerfile.cloud
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-cloud:${DIBYT_TAG:-local}
     environment:
-      # Inside the container the server must listen on all interfaces for the port
-      # mapping above to reach it; the mapping itself stays on host loopback.
-      DIBYT_DATA_BIND_ADDRESS: 0.0.0.0
-    security_opt:
-      - no-new-privileges:true
+      DATABASE_URL: postgres://dibyt@db:5432/dibyt
+      DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      # Requests reach the cloud only through the web front end, which sets this header.
+      TRUST_PROXY: "1"
+      ALLOWED_ORIGINS: ${DIBYT_ALLOWED_ORIGINS:-}
+    secrets:
+      - postgres_password
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+      - frontend
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     cap_drop:
       - ALL
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 100
 
-  dibyt-dashboard:
+  web:
+    <<: *hardening
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.dashboard
-    image: ghcr.io/rajpatel/dibyt-dashboard:latest
-    container_name: dibyt-dashboard
-    restart: unless-stopped
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-web:${DIBYT_TAG:-local}
     ports:
-      # Static dashboard build (needs the cloud API on the same origin, see status above)
-      - "127.0.0.1:3000:8080"
-    security_opt:
-      - no-new-privileges:true
+      - "127.0.0.1:${DIBYT_WEB_PORT:-8080}:8080"
+    depends_on:
+      cloud:
+        condition: service_healthy
+    networks:
+      - frontend
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     cap_drop:
       - ALL
-    depends_on:
-      - dibyt-server
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+
+networks:
+  # The database network has no way out and cannot be reached from outside.
+  backend:
+    internal: true
+  frontend: {}
 
 volumes:
-  dibyt_data:
-    driver: local
+  db_data: {}
+
+secrets:
+  postgres_password:
+    file: ${DIBYT_SECRETS_DIR:-./deploy/compose/secrets}/postgres_password

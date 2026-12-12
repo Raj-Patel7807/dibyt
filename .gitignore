@@ -51,5 +51,7 @@ compile_commands.json
 *.sublime-project
 *.sublime-workspace
 
-# Compose access tokens (secret)
+# Compose secrets and shared files (never in git)
 deploy/compose/tokens
+deploy/compose/secrets/
+deploy/compose/files/

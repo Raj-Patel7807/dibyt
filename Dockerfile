@@ -23,7 +23,8 @@ RUN cmake -B build -G Ninja \
     -DCMAKE_C_COMPILER=gcc-12 \
     -DCMAKE_CXX_COMPILER=g++-12 \
     -DDIBYT_BUILD_TESTS=OFF \
-    -DDIBYT_BUILD_BENCHMARKS=OFF \
+    -DDIBYT_REQUIRE_TLS=ON \
+    -DDIBYT_VERSION_SUFFIX= \
     && cmake --build build --target dibyt-server dibyt
 
 # Stage 2: Runtime environment
@@ -41,7 +42,7 @@ RUN groupadd --system --gid 10001 dibyt && \
     useradd --system --uid 10001 --gid dibyt --create-home --home-dir /var/lib/dibyt dibyt
 
 # Prepare persistent state directories with non-root ownership
-RUN mkdir -p /var/lib/dibyt/data /var/lib/dibyt/staging /etc/dibyt && \
+RUN mkdir -p /var/lib/dibyt/data /var/lib/dibyt/staging /etc/dibyt /srv/files && \
     chown -R dibyt:dibyt /var/lib/dibyt
 
 # Copy compiled binaries from builder stage
@@ -63,5 +64,9 @@ VOLUME ["/var/lib/dibyt"]
 ENV DIBYT_DATA_BIND_ADDRESS=0.0.0.0 \
     DIBYT_DATA_PORT=9080 \
     DIBYT_DB_PATH=/var/lib/dibyt/data/state.db
+
+# Healthy when the data port accepts a TCP connection.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${DIBYT_DATA_PORT}"]
 
 ENTRYPOINT ["/usr/local/bin/dibyt-server"]
