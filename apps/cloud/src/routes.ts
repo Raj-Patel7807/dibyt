@@ -19,16 +19,26 @@ const CONTRACT_VERSION = 1;
 
 const TRANSFER_STATES = ['queued', 'connecting', 'transferring', 'verifying', 'paused', 'completed', 'failed',
                          'canceled'] as const;
-const TRANSFER_TRANSITIONS: Record<string, readonly string[]> = {
-  queued: ['connecting', 'paused', 'canceled'],
-  connecting: ['transferring', 'paused', 'failed', 'canceled'],
-  transferring: ['connecting', 'verifying', 'paused', 'failed', 'canceled'],
-  verifying: ['completed', 'failed', 'canceled'],
-  paused: ['queued', 'canceled'],
-  failed: ['queued', 'canceled'],
-  completed: [],
-  canceled: [],
+const TERMINAL_TRANSFER_STATES = ['completed', 'canceled'];
+
+// Commands (contract v1): which transfer states each type applies to, and the command lifecycle.
+const COMMAND_TTL_MS = 600 * 1000;
+const COMMAND_APPLIES_TO: Record<string, readonly string[]> = {
+  pause: ['queued', 'connecting', 'transferring'],
+  resume: ['paused'],
+  cancel: ['queued', 'connecting', 'transferring', 'verifying', 'paused', 'failed'],
+  retry: ['failed'],
 };
+const COMMAND_TRANSITIONS: Record<string, readonly string[]> = {
+  pending: ['delivered', 'expired'],
+  delivered: ['acknowledged', 'rejected', 'expired'],
+  acknowledged: ['completed', 'failed'],
+  completed: [], failed: [], rejected: [], expired: [],
+};
+const REDELIVER_AFTER_MS = 30 * 1000; // a delivered command not answered by then is sent again
+const EXPIRE_DELIVERED_GRACE_MS = 60 * 1000;
+const MAX_POLL_WAIT_SECONDS = 25;
+const MAX_WAITERS_PER_DEVICE = 4;
 const EVENT_TYPES = ['device.online', 'device.offline', 'collection.published', 'collection.unpublished',
                      'transfer.created', 'transfer.state_changed', 'transfer.progress', 'command.state_changed'];
 
@@ -335,6 +345,10 @@ async function revokeDevice(ctx: Context): Promise<Reply> {
       'UPDATE devices SET revoked_at = COALESCE(revoked_at, now()) WHERE id = $1 RETURNING *', [deviceId]);
     await client.query('UPDATE device_credentials SET revoked_at = now() WHERE device_id = $1 AND revoked_at IS NULL',
                        [deviceId]);
+    // A revoked device can never fetch its open commands, so they end now.
+    await client.query(
+      `UPDATE commands SET state = 'expired', finished_at = now(), result_code = 'device_revoked'
+       WHERE target_device_id = $1 AND state IN ('pending', 'delivered')`, [deviceId]);
     await audit(client, ctx, 'device.revoked', deviceId);
     return rows[0];
   });
@@ -421,9 +435,10 @@ async function agentUnpublish(ctx: Context): Promise<Reply> {
 
 async function reportTransfer(ctx: Context): Promise<Reply> {
   const d = device(ctx);
-  only(ctx.body, ['id', 'collection_id', 'manifest_id', 'source_device_id', 'share_id', 'state', 'bytes_total',
-                  'bytes_verified', 'files_total', 'files_verified', 'error_code']);
+  only(ctx.body, ['id', 'collection_id', 'manifest_id', 'source_device_id', 'share_id', 'state', 'version',
+                  'bytes_total', 'bytes_verified', 'files_total', 'files_verified', 'error_code']);
   const transferId = id('transfer', ctx.body.id, 'id');
+  const version = int(ctx.body, 'version', 1);
   const state = text(ctx.body, 'state', 1, 16);
   if (!(TRANSFER_STATES as readonly string[]).includes(state)) throw badRequest('state is not a transfer state');
   const values = {
@@ -445,22 +460,28 @@ async function reportTransfer(ctx: Context): Promise<Reply> {
     if (rows.length === 0) {
       const created = await client.query(
         `INSERT INTO transfers (id, account_id, collection_id, manifest_id, source_device_id, destination_device_id,
-           share_id, state, bytes_total, bytes_verified, files_total, files_verified, error_code)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+           share_id, state, bytes_total, bytes_verified, files_total, files_verified, error_code, report_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
         [transferId, d.accountId, values.collection, values.manifest, values.source, d.deviceId, values.share, state,
-         values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error]);
+         values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error, version]);
       return { status: 201, body: transferJson(created.rows[0]) };
     }
     const row = rows[0];
     if (row.destination_device_id !== d.deviceId) throw conflict('transfer id is not available');
-    if (row.state !== state && !TRANSFER_TRANSITIONS[row.state].includes(state)) {
-      throw conflict(`transfer cannot go from ${row.state} to ${state}`);
+    // A late or repeated report (same or older version) changes nothing.
+    if (version <= num(row.report_version)) return { status: 200, body: transferJson(row) };
+    // The receiving agent owns the state and may skip states it passed while offline,
+    // but a finished transfer never changes again.
+    if (row.state !== state && TERMINAL_TRANSFER_STATES.includes(row.state as string)) {
+      throw conflict(`transfer is already ${row.state}`);
     }
     const updated = await client.query(
       `UPDATE transfers SET state = $2, bytes_total = $3, bytes_verified = $4, files_total = $5, files_verified = $6,
-         error_code = $7, updated_at = CASE WHEN state <> $2 THEN now() ELSE updated_at END, reported_at = now()
+         error_code = $7, report_version = $8, updated_at = CASE WHEN state <> $2 THEN now() ELSE updated_at END,
+         reported_at = now()
        WHERE id = $1 RETURNING *`,
-      [transferId, state, values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error]);
+      [transferId, state, values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error,
+       version]);
     return { status: 200, body: transferJson(updated.rows[0]) };
   });
 }
@@ -611,6 +632,154 @@ async function listAudit(ctx: Context): Promise<Reply> {
   };
 }
 
+// ---------- commands (website -> agent) ----------
+
+function commandJson(r: Record<string, unknown>) {
+  return {
+    id: r.id, type: r.type, transfer_id: r.transfer_id, target_device_id: r.target_device_id, issued_by: r.issued_by,
+    state: r.state, created_at: iso(r.created_at), expires_at: iso(r.expires_at), delivered_at: iso(r.delivered_at),
+    acknowledged_at: iso(r.acknowledged_at), finished_at: iso(r.finished_at),
+    result: r.result_code || r.result_message ? { code: r.result_code ?? null, message: r.result_message ?? null } : null,
+  };
+}
+
+// Long-poll wake-ups inside this process. With several cloud instances, an agent
+// polling another instance still gets the command at its next poll.
+const waiters = new Map<string, Set<() => void>>();
+
+function wakeDevice(deviceId: string): void {
+  for (const wake of [...(waiters.get(deviceId) ?? [])]) wake();
+}
+
+function waitForCommand(deviceId: string, ms: number): Promise<void> {
+  const set = waiters.get(deviceId) ?? new Set<() => void>();
+  if (set.size >= MAX_WAITERS_PER_DEVICE) return Promise.resolve();
+  waiters.set(deviceId, set);
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      set.delete(done);
+      if (set.size === 0) waiters.delete(deviceId);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    set.add(done);
+  });
+}
+
+// Pending commands past their expiry, and delivered ones never answered, end as expired.
+export async function expireCommands(db: Queryable): Promise<number> {
+  const { rowCount } = await db.query(
+    `UPDATE commands SET state = 'expired', finished_at = now(), result_code = 'expired'
+     WHERE (state = 'pending' AND expires_at <= now())
+        OR (state = 'delivered' AND expires_at <= now() - make_interval(secs => $1))`,
+    [EXPIRE_DELIVERED_GRACE_MS / 1000]);
+  return rowCount ?? 0;
+}
+
+async function createCommand(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  only(ctx.body, ['type']);
+  const transferId = id('transfer', ctx.params[0], 'transfer id');
+  const type = text(ctx.body, 'type', 1, 16);
+  if (!(type in COMMAND_APPLIES_TO)) throw badRequest('type must be pause, resume, cancel or retry');
+  const row = await withTransaction(ctx.db, async (client) => {
+    const { rows } = await client.query(
+      `SELECT t.state, t.destination_device_id, d.revoked_at FROM transfers t
+       JOIN devices d ON d.id = t.destination_device_id
+       WHERE t.id = $1 AND t.account_id = $2 FOR UPDATE OF t`, [transferId, p.accountId]);
+    if (rows.length === 0) throw notFound('transfer');
+    const t = rows[0];
+    if (t.revoked_at) throw conflict('the device that runs this transfer was revoked');
+    // Checked against the last state the agent reported; the agent checks again before acting.
+    if (!COMMAND_APPLIES_TO[type].includes(t.state)) throw conflict(`cannot ${type} a ${t.state} transfer`);
+    const created = await client.query(
+      `INSERT INTO commands (id, account_id, type, transfer_id, target_device_id, issued_by, state, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $2, 'pending', now() + make_interval(secs => $6)) RETURNING *`,
+      [newId('command'), p.accountId, type, transferId, t.destination_device_id, COMMAND_TTL_MS / 1000]);
+    await audit(client, ctx, `command.${type}`, created.rows[0].id);
+    return created.rows[0];
+  });
+  wakeDevice(row.target_device_id);
+  return { status: 201, body: commandJson(row) };
+}
+
+async function listTransferCommands(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  const transferId = id('transfer', ctx.params[0], 'transfer id');
+  await expireCommands(ctx.db);
+  return listPage(ctx.db, 'SELECT t.* FROM commands t WHERE t.account_id = $1 AND t.transfer_id = $2',
+                  [p.accountId, transferId], page(ctx, 'command'), commandJson);
+}
+
+async function getCommand(ctx: Context): Promise<Reply> {
+  const p = account(ctx);
+  await expireCommands(ctx.db);
+  const { rows } = await ctx.db.query('SELECT * FROM commands WHERE id = $1 AND account_id = $2',
+                                      [id('command', ctx.params[0], 'command id'), p.accountId]);
+  if (rows.length === 0) throw notFound('command');
+  return { status: 200, body: commandJson(rows[0]) };
+}
+
+// Hands this device its open commands: new ones become "delivered"; delivered ones
+// not answered for a while are sent again (the agent ignores repeats by command ID).
+async function claimCommands(db: Queryable, deviceId: string): Promise<Record<string, unknown>[]> {
+  await expireCommands(db);
+  const { rows } = await db.query(
+    `UPDATE commands SET state = 'delivered', delivered_at = now()
+     WHERE id IN (SELECT id FROM commands WHERE target_device_id = $1 AND expires_at > now()
+                    AND (state = 'pending' OR (state = 'delivered' AND delivered_at < now() - make_interval(secs => $2)))
+                  ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)
+     RETURNING *`,
+    [deviceId, REDELIVER_AFTER_MS / 1000]);
+  return rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+}
+
+async function pollCommands(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['wait_seconds']);
+  const wait = ctx.body.wait_seconds === undefined ? 0 : int(ctx.body, 'wait_seconds', 0, MAX_POLL_WAIT_SECONDS);
+  await ctx.db.query('UPDATE devices SET last_seen_at = now() WHERE id = $1', [d.deviceId]);
+  let rows = await claimCommands(ctx.db, d.deviceId);
+  if (rows.length === 0 && wait > 0) {
+    await waitForCommand(d.deviceId, wait * 1000);
+    rows = await claimCommands(ctx.db, d.deviceId);
+  }
+  return { status: 200, body: { items: rows.map(commandJson), server_time: new Date().toISOString() } };
+}
+
+async function reportCommandState(ctx: Context): Promise<Reply> {
+  const d = device(ctx);
+  only(ctx.body, ['state', 'result_code', 'result_message']);
+  const commandId = id('command', ctx.params[0], 'command id');
+  const state = text(ctx.body, 'state', 1, 16);
+  if (!['acknowledged', 'rejected', 'expired', 'completed', 'failed'].includes(state)) {
+    throw badRequest('state must be acknowledged, rejected, expired, completed or failed');
+  }
+  const code = optionalText(ctx.body, 'result_code', 32);
+  const message = optionalText(ctx.body, 'result_message', 500);
+  const row = await withTransaction(ctx.db, async (client) => {
+    const { rows } = await client.query('SELECT * FROM commands WHERE id = $1 AND target_device_id = $2 FOR UPDATE',
+                                        [commandId, d.deviceId]);
+    if (rows.length === 0) throw notFound('command');
+    const current = rows[0];
+    if (current.state === state) return current; // repeated report
+    if (!COMMAND_TRANSITIONS[current.state].includes(state)) {
+      throw conflict(`command is ${current.state} and cannot become ${state}`);
+    }
+    const final = COMMAND_TRANSITIONS[state].length === 0;
+    const updated = await client.query(
+      `UPDATE commands SET state = $2, result_code = COALESCE($3, result_code), result_message = COALESCE($4, result_message),
+         acknowledged_at = CASE WHEN $2 = 'acknowledged' THEN now() ELSE acknowledged_at END,
+         finished_at = CASE WHEN $5 THEN now() ELSE finished_at END
+       WHERE id = $1 RETURNING *`,
+      [commandId, state, code, message, final]);
+    await audit(client, ctx, `command.${state}`, commandId);
+    return updated.rows[0];
+  });
+  return { status: 200, body: commandJson(row) };
+}
+
 export function buildRouter(): Router {
   const r = new Router();
   const v1 = '/api/v1';
@@ -633,6 +802,8 @@ export function buildRouter(): Router {
   r.add('POST', `${v1}/agent/collections/:id/unpublish`, 'device', agentUnpublish);
   r.add('POST', `${v1}/agent/transfers`, 'device', reportTransfer, { idempotent: true });
   r.add('POST', `${v1}/agent/events`, 'device', postEvents);
+  r.add('POST', `${v1}/agent/commands/poll`, 'device', pollCommands);
+  r.add('POST', `${v1}/agent/commands/:id/state`, 'device', reportCommandState);
 
   r.add('GET', `${v1}/collections`, 'account', listCollections);
   r.add('GET', `${v1}/collections/:id`, 'account', getCollection);
@@ -643,6 +814,9 @@ export function buildRouter(): Router {
   r.add('POST', `${v1}/shares/:id/revoke`, 'account', revokeShare);
   r.add('GET', `${v1}/transfers`, 'account', listTransfers);
   r.add('GET', `${v1}/transfers/:id`, 'account', getTransfer);
+  r.add('POST', `${v1}/transfers/:id/commands`, 'account', createCommand, { idempotent: true });
+  r.add('GET', `${v1}/transfers/:id/commands`, 'account', listTransferCommands);
+  r.add('GET', `${v1}/commands/:id`, 'account', getCommand);
   r.add('GET', `${v1}/events`, 'account', listEvents);
   r.add('GET', `${v1}/audit`, 'account', listAudit);
   return r;

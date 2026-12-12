@@ -184,22 +184,24 @@ describe('metadata from agents, shares, transfers, events', () => {
 
     // Transfers reported by the receiving device.
     const transferId = newId('transfer');
-    const report = (state: string, verified: number) => call(app, 'POST', '/api/v1/agent/transfers', {
+    const report = (state: string, verified: number, version: number) => call(app, 'POST', '/api/v1/agent/transfers', {
       token: aliceDev.credential,
-      body: { id: transferId, collection_id: collectionId, manifest_id: v2.id, state, bytes_total: 4096,
+      body: { id: transferId, collection_id: collectionId, manifest_id: v2.id, state, version, bytes_total: 4096,
               bytes_verified: verified, files_total: 3, files_verified: 0 } });
-    assert.equal((await report('queued', 0)).status, 201);
-    assert.equal((await report('connecting', 0)).status, 200);
-    assert.equal((await report('completed', 4096)).status, 409, 'connecting -> completed skips states');
-    assert.equal((await report('transferring', 9999)).status, 400, 'verified bytes cannot exceed the total');
-    assert.equal((await report('transferring', 1024)).status, 200);
+    assert.equal((await report('queued', 0, 1)).status, 201);
+    assert.equal((await report('connecting', 0, 2)).status, 200);
+    assert.equal((await report('transferring', 9999, 3)).status, 400, 'verified bytes cannot exceed the total');
+    assert.equal((await report('transferring', 1024, 3)).status, 200);
+    const late = await report('queued', 0, 2);
+    assert.equal(late.status, 200, 'an older snapshot that arrives late is accepted but ignored');
+    assert.equal(late.body.state, 'transferring');
     const t = await call(app, 'GET', `/api/v1/transfers/${transferId}`, { token: alice.access });
     assert.equal(t.body.state, 'transferring');
     assert.equal(t.body.bytes_verified, 1024);
     assert.equal((await call(app, 'GET', `/api/v1/transfers/${transferId}`, { token: bob.access })).status, 404);
     const stolen = await call(app, 'POST', '/api/v1/agent/transfers', {
       token: bobDev.credential,
-      body: { id: transferId, collection_id: collectionId, manifest_id: v2.id, state: 'canceled', bytes_total: 1,
+      body: { id: transferId, collection_id: collectionId, manifest_id: v2.id, state: 'canceled', version: 9, bytes_total: 1,
               bytes_verified: 0, files_total: 1, files_verified: 0 } });
     assert.equal(stolen.status, 409, "a device cannot update another device's transfer");
 

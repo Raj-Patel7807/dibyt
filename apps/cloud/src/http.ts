@@ -169,6 +169,8 @@ export function createServer(router: Router, opts: ServerOptions): http.Server {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-Request-Id': requestId,
+        // Always framed by length (never chunked), which keeps the agent's HTTP client small.
+        'Content-Length': String(Buffer.byteLength(text)),
         ...cors,
         ...extra,
       });
