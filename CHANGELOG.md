@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Release gate (Phase 14)
+- `docs/RELEASE.md`: verdict READY WITH LIMITATIONS for 0.1.0 on Linux x86_64, with the gate evidence, supported platforms, limitations, release checklist, rollback, release notes and troubleshooting.
+- Stale claims removed from the README, architecture overview, plan and build comments (release packaging, agent-cloud sync, share-link downloads and the retry helpers are all implemented).
+
 ### Validation (Phase 13)
 - `tests/e2e/validate_perf.sh`: large file, 5000 small files, edge-case trees, network delay and loss, and a source changed after publishing, all checked by SHA-256, with throughput, CPU and memory. Results and the full test matrix: `docs/operations/VALIDATION.md`.
 
