@@ -1,0 +1,103 @@
+{
+  "contract_version": 1,
+  "api_base_path": "/api/v1",
+  "id": {
+    "format": "<prefix>_<26-char Crockford base32 ULID, uppercase>",
+    "prefixes": {
+      "account": "acc",
+      "device": "dev",
+      "collection": "col",
+      "manifest": "man",
+      "share": "shr",
+      "transfer": "trf",
+      "event": "evt",
+      "command": "cmd"
+    }
+  },
+  "timestamp_format": "RFC 3339 UTC with milliseconds, e.g. 2026-12-10T08:30:00.000Z",
+  "pagination": {
+    "default_limit": 50,
+    "max_limit": 200
+  },
+  "command_default_ttl_seconds": 600,
+  "transfer_states": [
+    "queued",
+    "connecting",
+    "transferring",
+    "verifying",
+    "paused",
+    "completed",
+    "failed",
+    "canceled"
+  ],
+  "transfer_terminal_states": ["completed", "canceled"],
+  "transfer_transitions": {
+    "queued": ["connecting", "paused", "canceled"],
+    "connecting": ["transferring", "paused", "failed", "canceled"],
+    "transferring": ["connecting", "verifying", "paused", "failed", "canceled"],
+    "verifying": ["completed", "failed", "canceled"],
+    "paused": ["queued", "canceled"],
+    "completed": [],
+    "failed": ["queued", "canceled"],
+    "canceled": []
+  },
+  "command_types": ["pause", "resume", "cancel", "retry"],
+  "command_target_state": {
+    "pause": "paused",
+    "resume": "queued",
+    "cancel": "canceled",
+    "retry": "queued"
+  },
+  "command_applies_to": {
+    "pause": ["queued", "connecting", "transferring"],
+    "resume": ["paused"],
+    "cancel": ["queued", "connecting", "transferring", "verifying", "paused", "failed"],
+    "retry": ["failed"]
+  },
+  "command_states": [
+    "pending",
+    "delivered",
+    "acknowledged",
+    "completed",
+    "failed",
+    "rejected",
+    "expired"
+  ],
+  "command_terminal_states": ["completed", "failed", "rejected", "expired"],
+  "command_transitions": {
+    "pending": ["delivered", "expired"],
+    "delivered": ["acknowledged", "rejected", "expired"],
+    "acknowledged": ["completed", "failed"],
+    "completed": [],
+    "failed": [],
+    "rejected": [],
+    "expired": []
+  },
+  "event_types": [
+    "device.online",
+    "device.offline",
+    "collection.published",
+    "collection.unpublished",
+    "transfer.created",
+    "transfer.state_changed",
+    "transfer.progress",
+    "command.state_changed"
+  ],
+  "error_codes": [
+    "invalid_argument",
+    "network_error",
+    "protocol_violation",
+    "integrity_mismatch",
+    "storage_error",
+    "security_violation",
+    "source_mutated",
+    "lease_expired",
+    "internal_error",
+    "unauthorized",
+    "forbidden",
+    "not_found",
+    "conflict",
+    "rate_limited",
+    "expired"
+  ]
+}

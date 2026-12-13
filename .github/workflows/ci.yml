@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,20 +24,64 @@ jobs:
 
       - name: Scan for exposed credentials
         run: |
-          ! git grep -i -E "BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY" -- ':!tmp'
-          ! git grep -i -E "password[[:space:]]*=[[:space:]]*['\"][^'\"]{6,}['\"]" -- ':!tmp' ':!tests'
+          # "! cmd" does not stop a bash script on its own, so each match fails explicitly.
+          if git grep -i -E "BEGIN (RSA|EC|DSA|OPENSSH) PRIVATE KEY" -- ':!tmp'; then exit 1; fi
+          if git grep -i -E "password[[:space:]]*=[[:space:]]*['\"][^'\"]{6,}['\"]" -- ':!tmp' ':!tests' ':!apps/*/test/*' ':!*.test.ts' ':!*.test.tsx'; then exit 1; fi
           echo "Clean."
 
+  lint:
+    name: Lint (shell scripts, workflow, Compose files, versions)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Same version everywhere
+        run: bash scripts/check-version.sh
+
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck --severity=warning
+
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+      - name: Compose files are valid
+        run: |
+          mkdir -p deploy/compose/secrets && echo ci > deploy/compose/secrets/postgres_password
+          docker compose -f docker-compose.yml config -q
+          docker compose -f deploy/compose/self-hosted.yml config -q
+
   cpp:
-    name: C++ Build & Tests
+    name: C++ Build & Tests (with the real cloud end-to-end test)
     runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dibyt
+          POSTGRES_PASSWORD: dibyt-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dibyt"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install GCC 12 & CMake
         run: |
-          sudo apt-get install -y cmake ninja-build gcc-12 g++-12
+          sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Setup Node 24 (for the cloud end-to-end test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install cloud dependencies
+        run: npm --prefix apps/cloud ci
 
       - name: Configure
         run: |
@@ -52,10 +95,140 @@ jobs:
         run: cmake --build build
 
       - name: Test
+        env:
+          DIBYT_CLOUD_E2E_DATABASE_URL: postgres://dibyt:dibyt-ci-only@127.0.0.1:5432/postgres
         run: ctest --test-dir build --output-on-failure
 
       - name: Benchmark
         run: ./build/benchmark_runner
+
+  cpp-sanitizers:
+    name: C++ Tests with ASan + UBSan
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GCC 12 & CMake
+        run: |
+          sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc-12 \
+            -DCMAKE_CXX_COMPILER=g++-12 \
+            -DDIBYT_BUILD_TESTS=ON \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_C_FLAGS=-fsanitize=address,undefined" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test (more fuzz inputs than the normal run)
+        env:
+          DIBYT_FUZZ_ITERATIONS: '300000'
+        run: ctest --test-dir build --output-on-failure
+
+  static-analysis:
+    name: Static Analysis & Dependency Audit
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: sudo apt-get install -y cppcheck
+
+      - name: cppcheck (warnings and portability)
+        run: |
+          cppcheck --std=c++20 --enable=warning,portability --inline-suppr --quiet --error-exitcode=1 \
+            -I src -I apps/api -I apps/client -DDIBYT_WITH_TLS=1 '-DDIBYT_VERSION="0.0.0"' --suppress=missingIncludeSystem \
+            src apps/api apps/client apps/server
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: npm audit (cloud and dashboard, all dependencies)
+        run: |
+          npm --prefix apps/cloud audit --audit-level=moderate
+          npm --prefix apps/dashboard audit --audit-level=moderate
+
+  fuzz:
+    name: Protocol Fuzzing (libFuzzer, 2 minutes)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & CMake
+        run: sudo apt-get install -y cmake ninja-build clang-14 libssl-dev
+
+      - name: Build fuzz target
+        run: |
+          cmake -B build-fuzz -G Ninja -DCMAKE_C_COMPILER=clang-14 -DCMAKE_CXX_COMPILER=clang++-14 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDIBYT_BUILD_TESTS=OFF -DDIBYT_BUILD_FUZZERS=ON
+          cmake --build build-fuzz --target fuzz_protocol
+
+      - name: Fuzz DFP/1 decoders
+        run: |
+          mkdir -p corpus
+          ./build-fuzz/fuzz_protocol -max_total_time=120 -rss_limit_mb=1024 corpus
+
+  windows-build:
+    name: Windows Build Check (MinGW-w64 cross compile, no TLS)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & CMake
+        run: sudo apt-get install -y cmake ninja-build g++-mingw-w64-x86-64-posix
+
+      - name: Build every target, tests included
+        run: |
+          cat > mingw.cmake <<'EOF'
+          set(CMAKE_SYSTEM_NAME Windows)
+          set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc-posix)
+          set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++-posix)
+          set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+          set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+          EOF
+          cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/mingw.cmake" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win
+
+  package:
+    name: Linux Packages (reproducible build + clean install)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
+
+      - name: Build packages twice and compare
+        run: |
+          bash scripts/package-linux.sh dist
+          bash scripts/package-linux.sh dist-again
+          diff dist/SHA256SUMS dist-again/SHA256SUMS
+
+      - name: Clean install on Ubuntu 22.04 and Debian 12
+        run: |
+          for image in ubuntu:22.04 debian:12; do
+            docker run --rm -v "$PWD:/src:ro" "$image" bash /src/tests/packaging/install_test.sh /src/dist
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/
+          retention-days: 14
 
   dashboard:
     name: Dashboard (Lint / Test / Build)
@@ -64,93 +237,131 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node 20
+      - name: Setup Node 24
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: 'npm'
-          cache-dependency-path: apps/dibyt-dashboard/package-lock.json
+          cache-dependency-path: |
+            apps/dashboard/package-lock.json
+            apps/cloud/package-lock.json
 
       - name: Install dependencies
-        run: npm --prefix apps/dibyt-dashboard ci
+        run: npm --prefix apps/dashboard ci && npm --prefix apps/cloud ci
 
       - name: Lint
-        run: npm --prefix apps/dibyt-dashboard run lint
+        run: npm --prefix apps/dashboard run lint
 
       - name: Test
-        run: npm --prefix apps/dibyt-dashboard run test
+        run: npm --prefix apps/dashboard run test
 
       - name: Build
-        run: npm --prefix apps/dibyt-dashboard run build
+        run: npm --prefix apps/dashboard run build
 
-  containers:
-    name: Docker Builds
+      - name: Dashboard served by the real cloud (PostgreSQL in Docker)
+        run: bash apps/dashboard/test/run-with-cloud.sh
+
+  cloud:
+    name: Cloud API (Typecheck / Test with PostgreSQL)
     runs-on: ubuntu-22.04
-    needs: [audit, cpp, dashboard]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dibyt
+          POSTGRES_PASSWORD: dibyt-ci-only
+          POSTGRES_DB: dibyt
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dibyt"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build server image
-        uses: docker/build-push-action@v5
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
         with:
-          context: .
-          file: Dockerfile
-          push: false
-          tags: dibyt-server:ci
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: apps/cloud/package-lock.json
 
-      - name: Build dashboard image
-        uses: docker/build-push-action@v5
+      - name: Install dependencies
+        run: npm --prefix apps/cloud ci
+
+      - name: Typecheck
+        run: npm --prefix apps/cloud run typecheck
+
+      - name: Test
+        env:
+          TEST_DATABASE_URL: postgres://dibyt:dibyt-ci-only@127.0.0.1:5432/dibyt
+        run: npm --prefix apps/cloud test
+
+  containers:
+    name: Docker Images & Compose Deployment Test
+    runs-on: ubuntu-24.04
+    needs: [audit, lint, cpp, cpp-sanitizers, static-analysis, dashboard, cloud]
+
+    steps:
+      - uses: actions/checkout@v4
         with:
-          context: .
-          file: deploy/docker/Dockerfile.dashboard
-          push: false
-          tags: dibyt-dashboard:ci
+          fetch-depth: 0  # the upgrade test builds an older release
+
+      - name: Build the self-hosted server image
+        run: docker build -q -t dibyt-server:ci -f Dockerfile .
+
+      - name: Cloud stack - install, restart, backup/restore, upgrade/rollback
+        run: bash tests/deploy/compose_test.sh
 
   release:
     name: Release (tags only)
     runs-on: ubuntu-22.04
-    needs: [containers]
+    needs: [containers, package, windows-build, fuzz]
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write       # create the GitHub release
+      packages: write       # push images to ghcr.io
+      id-token: write       # keyless signing of the build provenance
+      attestations: write
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GCC 12 & CMake
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build gcc-12 g++-12
+      - name: Tag matches the version in the sources
+        run: bash scripts/check-version.sh "$GITHUB_REF_NAME"
 
-      - name: Build release binaries
-        run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=gcc-12 \
-            -DCMAKE_CXX_COMPILER=g++-12 \
-            -DDIBYT_BUILD_TESTS=OFF
-          cmake --build build --target dibyt-server dibyt-cli
+      - name: Install build tools
+        run: sudo apt-get install -y cmake ninja-build gcc-12 g++-12 libssl-dev
 
-      - name: Package & checksum
+      - name: Build packages
+        run: bash scripts/package-linux.sh dist
+
+      - name: Sign build provenance (Sigstore, verify with `gh attestation verify`)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/dibyt*'
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images
         run: |
-          mkdir -p release-dist/bin
-          cp build/apps/dibyt-server/dibyt-server release-dist/bin/
-          cp build/apps/dibyt-cli/dibyt release-dist/bin/
-          cp LICENSE NOTICE README.md release-dist/
-          ARCH=$(uname -m)
-          TAG_NAME=${GITHUB_REF#refs/tags/}
-          ARCHIVE_NAME="dibyt-${TAG_NAME}-linux-${ARCH}.tar.gz"
-          tar -czf "${ARCHIVE_NAME}" -C release-dist .
-          sha256sum "${ARCHIVE_NAME}" > "${ARCHIVE_NAME}.sha256"
-          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> $GITHUB_ENV
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          version="${GITHUB_REF_NAME#v}"
+          docker build -t "$repo/dibyt-server:$version" -f Dockerfile .
+          docker build -t "$repo/dibyt-cloud:$version" -f deploy/docker/Dockerfile.cloud .
+          docker build -t "$repo/dibyt-web:$version" -f deploy/docker/Dockerfile.dashboard .
+          for image in server cloud web; do docker push "$repo/dibyt-$image:$version"; done
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ env.ARCHIVE_NAME }}
-            ${{ env.ARCHIVE_NAME }}.sha256
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/*

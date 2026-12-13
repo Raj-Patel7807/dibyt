@@ -1,0 +1,24 @@
+{
+  "name": "dibyt-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dibyt cloud control plane: accounts, devices and metadata. Never stores file contents.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "migrate": "node src/main.ts --migrate-only",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.8.3"
+  }
+}

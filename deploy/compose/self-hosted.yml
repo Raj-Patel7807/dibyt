@@ -1,0 +1,52 @@
+# Always-on self-hosted Dibyt host: dibyt-server serves folders published into its state
+# database over DFP/1 inside TLS 1.3. This is an agent, not a cloud service: run it on your
+# own machine or server, next to the files.
+#
+#   printf '%s\n' "<a token of 16+ characters>" > deploy/compose/tokens   # git-ignored
+#   docker compose -f deploy/compose/self-hosted.yml up -d --build
+#   # Folders to share go in deploy/compose/files (DIBYT_FILES), read-only in the container:
+#   docker exec dibyt-server dibyt publish --path /srv/files/<folder> --name <name> \
+#       --db /var/lib/dibyt/data/state.db
+#
+# Receivers pin the "TLS fingerprint" line from `docker logs dibyt-server`.
+name: dibyt-self-hosted
+
+services:
+  dibyt-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-server:${DIBYT_TAG:-local}
+    container_name: dibyt-server
+    restart: unless-stopped
+    ports:
+      # Loopback only; widen deliberately (for example "9080:9080") for other machines.
+      - "127.0.0.1:9080:9080"
+    volumes:
+      # State database (written by `dibyt publish --db`) and the TLS identity (data/tls/).
+      - dibyt_data:/var/lib/dibyt
+      - ./tokens:/etc/dibyt/tokens:ro
+      - ${DIBYT_FILES:-./files}:/srv/files:ro
+    env_file:
+      - ./config/dibyt.env
+    environment:
+      # Inside the container the server listens on all interfaces; the port mapping above
+      # decides who can reach it.
+      DIBYT_DATA_BIND_ADDRESS: 0.0.0.0
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+volumes:
+  dibyt_data: {}

@@ -1,0 +1,8 @@
+body { font-family: system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1c1e21; }
+main { max-width: 42rem; margin: 3rem auto; padding: 2rem; background: #fff; border-radius: 8px; }
+h1 { margin-top: 0; word-break: break-word; }
+pre { background: #1c1e21; color: #f6f7f9; padding: 1rem; border-radius: 6px; overflow-x: auto; }
+button { padding: 0.5rem 1rem; cursor: pointer; }
+.error { color: #b00020; font-weight: 600; }
+.note { color: #555; font-size: 0.9rem; }
+.offline { color: #b06000; }

@@ -6,393 +6,247 @@ project(Dibyt
     LANGUAGES C CXX
 )
 
-# Enforce Modern C++20 for all product targets
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-# Export compile_commands.json for clangd/IDE integration
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Option to enable unit and integration tests
-option(DIBYT_BUILD_TESTS "Build Dibyt unit, integration and smoke tests" ON)
-
-# Compiler Warning Policy: Strict but guarded
-function(dibyt_apply_warnings TARGET_NAME)
-    if(MSVC)
-        target_compile_options(${TARGET_NAME} PRIVATE /W4 /WX)
-    else()
-        target_compile_options(${TARGET_NAME} PRIVATE
-            -Wall
-            -Wextra
-            -Wpedantic
-            -Wconversion
-            -Wsign-conversion
-            -Wshadow
-            -Wnon-virtual-dtor
-            -Werror
-        )
+option(DIBYT_BUILD_TESTS "Build Dibyt tests and the benchmark" ON)
+option(DIBYT_BUILD_FUZZERS "Build the libFuzzer targets (Clang only)" OFF)
+option(DIBYT_REQUIRE_TLS "Stop with an error when OpenSSL 3 is missing (release builds)" OFF)
+# Release packages set this to "" so the binaries report the plain version (e.g. 0.1.0).
+set(DIBYT_VERSION_SUFFIX "-dev" CACHE STRING "Text added after the project version")
+set(DIBYT_VERSION "${PROJECT_VERSION}${DIBYT_VERSION_SUFFIX}")
+if(DIBYT_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "DIBYT_BUILD_FUZZERS needs Clang (libFuzzer)")
     endif()
-endfunction()
-
-# Configure test targets with strict warnings and active assertions.
-function(dibyt_configure_test TARGET_NAME)
-    dibyt_apply_warnings(${TARGET_NAME})
-
-    # Release builds define NDEBUG, which disables assert().
-    # Undefine it for test targets so assertions remain active.
-    if(MSVC)
-        target_compile_options(${TARGET_NAME} PRIVATE /UNDEBUG)
-    else()
-        target_compile_options(${TARGET_NAME} PRIVATE -UNDEBUG)
-    endif()
-endfunction()
-
-# Target 1: Core Domain & Primitives Library
-add_library(dibyt_core STATIC
-    libs/core/src/core.cpp
-)
-add_library(dibyt::core ALIAS dibyt_core)
-
-target_include_directories(dibyt_core
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/core/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_compile_features(dibyt_core PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_core)
-
-# Target 2: Collection Scanner and Manifest Subsystem
-add_library(dibyt_manifest STATIC
-    libs/manifest/src/manifest.cpp
-)
-add_library(dibyt::manifest ALIAS dibyt_manifest)
-
-target_include_directories(dibyt_manifest
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/manifest/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_manifest PUBLIC dibyt::core)
-target_compile_features(dibyt_manifest PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_manifest)
-
-# Target 3: Protocol Wire Codec Subsystem
-add_library(dibyt_protocol STATIC
-    libs/protocol/src/codec.cpp
-)
-add_library(dibyt::protocol ALIAS dibyt_protocol)
-
-target_include_directories(dibyt_protocol
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/protocol/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_protocol PUBLIC dibyt::core)
-target_compile_features(dibyt_protocol PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_protocol)
-
-# Target 4: Networking and TCP Transport Subsystem
-add_library(dibyt_networking STATIC
-    libs/networking/src/tcp.cpp
-)
-add_library(dibyt::networking ALIAS dibyt_networking)
-
-target_include_directories(dibyt_networking
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/networking/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_networking PUBLIC dibyt::core dibyt::protocol)
-
-if(WIN32)
-    target_link_libraries(dibyt_networking PUBLIC ws2_32)
+    # Instrument all code, so the fuzzer sees coverage inside the decoders.
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined)
+    add_link_options(-fsanitize=address,undefined)
 endif()
 
-target_compile_features(dibyt_networking PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_networking)
+function(dibyt_apply_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /WX)
+    else()
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wnon-virtual-dtor -Werror)
+    endif()
+endfunction()
 
-# Target 5: Transfer Staging, Checkpoints and Parallel Engine Subsystem
-add_library(dibyt_transfer STATIC
-    libs/transfer/src/staging.cpp
-    libs/transfer/src/checkpoint.cpp
-    libs/transfer/src/engine.cpp
+# SQLite amalgamation, pinned and hash-verified (public domain). For offline builds set
+# FETCHCONTENT_SOURCE_DIR_SQLITE3 to an extracted copy of the same archive.
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+FetchContent_Declare(sqlite3
+    URL https://sqlite.org/2026/sqlite-amalgamation-3550000.zip
+    URL_HASH SHA3_256=d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
 )
-add_library(dibyt::transfer ALIAS dibyt_transfer)
+FetchContent_MakeAvailable(sqlite3)
 
-target_include_directories(dibyt_transfer
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/transfer/include>
-        $<INSTALL_INTERFACE:include>
+# nlohmann/json (MIT), pinned and hash-verified: parses replies from the cloud API.
+FetchContent_Declare(nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
 )
-target_link_libraries(dibyt_transfer PUBLIC
-    dibyt::core
-    dibyt::manifest
-    dibyt::storage
-    dibyt::scheduler
-    dibyt::networking
-    dibyt::protocol
-)
-target_compile_features(dibyt_transfer PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_transfer)
+FetchContent_MakeAvailable(nlohmann_json)
+add_library(dibyt_json INTERFACE)
+target_include_directories(dibyt_json SYSTEM INTERFACE ${nlohmann_json_SOURCE_DIR}/single_include)
 
-# Target 6: Persistent Storage and Metadata Subsystem
-add_library(dibyt_storage STATIC
-    libs/storage/src/database.cpp
-)
-add_library(dibyt::storage ALIAS dibyt_storage)
+# OpenSSL 3 is optional: with it the agent reaches a cloud over https:// and encrypts
+# data-plane (DFP/1) connections with TLS 1.3. Without it only loopback connections
+# work (local tests), and the tools say so.
+if(DIBYT_REQUIRE_TLS)
+    find_package(OpenSSL 3.0 REQUIRED)
+else()
+    find_package(OpenSSL 3.0)
+endif()
 
-target_include_directories(dibyt_storage
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/storage/include>
-        $<INSTALL_INTERFACE:include>
+find_package(Threads REQUIRED)
+add_library(dibyt_sqlite3 STATIC ${sqlite3_SOURCE_DIR}/sqlite3.c)
+target_include_directories(dibyt_sqlite3 SYSTEM PUBLIC ${sqlite3_SOURCE_DIR})
+target_compile_definitions(dibyt_sqlite3 PRIVATE
+    SQLITE_THREADSAFE=1
+    SQLITE_DQS=0
+    SQLITE_DEFAULT_FOREIGN_KEYS=1
+    SQLITE_OMIT_LOAD_EXTENSION
+    SQLITE_OMIT_DEPRECATED
 )
-target_link_libraries(dibyt_storage PUBLIC dibyt::core)
-target_compile_features(dibyt_storage PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_storage)
+target_link_libraries(dibyt_sqlite3 PUBLIC Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(dibyt_sqlite3 PRIVATE -w)
+endif()
 
-# Target 7: Dynamic Work Scheduler and Worker Pool Subsystem
-add_library(dibyt_scheduler STATIC
-    libs/scheduler/src/scheduler.cpp
+# Shared C++ functionality: contracts and types, protocol, networking, manifest,
+# storage, security, transfer engine, logging and configuration.
+add_library(dibyt_common STATIC
+    src/common/cloud_sync.cpp
+    src/common/config.cpp
+    src/common/contracts.cpp
+    src/common/home.cpp
+    src/common/json.cpp
+    src/common/local_state.cpp
+    src/common/logger.cpp
+    src/common/manifest/manifest.cpp
+    src/common/networking/http_client.cpp
+    src/common/networking/tcp.cpp
+    src/common/networking/tls.cpp
+    src/common/protocol/codec.cpp
+    src/common/protocol/messages.cpp
+    src/common/security/auth.cpp
+    src/common/storage/database.cpp
+    src/common/storage/file_sync.cpp
+    src/common/transfer/checkpoint.cpp
+    src/common/transfer/engine.cpp
+    src/common/transfer/remote.cpp
+    src/common/transfer/scheduler.cpp
+    src/common/transfer/staging.cpp
+    src/common/transfer/transfer_lock.cpp
 )
-add_library(dibyt::scheduler ALIAS dibyt_scheduler)
+target_include_directories(dibyt_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(dibyt_common PUBLIC DIBYT_VERSION="${DIBYT_VERSION}")
+target_link_libraries(dibyt_common PUBLIC Threads::Threads PRIVATE dibyt_sqlite3 dibyt_json)
+if(OPENSSL_FOUND)
+    target_link_libraries(dibyt_common PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(dibyt_common PRIVATE DIBYT_WITH_TLS=1)
+    message(STATUS "Dibyt: TLS for cloud and data-plane connections enabled (OpenSSL ${OPENSSL_VERSION})")
+else()
+    message(STATUS "Dibyt: OpenSSL 3 not found; cloud and data-plane connections limited to loopback")
+endif()
+if(WIN32)
+    target_link_libraries(dibyt_common PUBLIC ws2_32)
+endif()
+dibyt_apply_warnings(dibyt_common)
 
-target_include_directories(dibyt_scheduler
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/scheduler/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_scheduler PUBLIC dibyt::core dibyt::storage)
-target_compile_features(dibyt_scheduler PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_scheduler)
+# Data-plane server: listener, sessions, handshake, manifest serving.
+add_library(dibyt_server STATIC src/server/server.cpp)
+target_link_libraries(dibyt_server PUBLIC dibyt_common)
+dibyt_apply_warnings(dibyt_server)
 
-# Target 8: Configuration, Logging, and Observability Subsystem
-add_library(dibyt_observability STATIC
-    libs/observability/src/config.cpp
-    libs/observability/src/logger.cpp
-)
-add_library(dibyt::observability ALIAS dibyt_observability)
+# Local HTTP API: router and loopback listener, run inside dibyt-server.
+add_library(dibyt_api STATIC apps/api/router.cpp apps/api/http_server.cpp)
+target_include_directories(dibyt_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/api)
+target_link_libraries(dibyt_api PUBLIC dibyt_common)
+dibyt_apply_warnings(dibyt_api)
 
-target_include_directories(dibyt_observability
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/observability/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_observability PUBLIC dibyt::core)
-target_compile_features(dibyt_observability PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_observability)
+# CLI client: `dibyt`.
+add_executable(dibyt apps/client/main.cpp apps/client/cli_parser.cpp)
+target_link_libraries(dibyt PRIVATE dibyt_common dibyt_json)
+dibyt_apply_warnings(dibyt)
 
-# Target 9: Security Foundations, Authentication, and Filesystem Jail Subsystem
-add_library(dibyt_security STATIC
-    libs/security/src/auth.cpp
-)
-add_library(dibyt::security ALIAS dibyt_security)
-
-target_include_directories(dibyt_security
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/security/include>
-        $<INSTALL_INTERFACE:include>
-)
-target_link_libraries(dibyt_security PUBLIC dibyt::core dibyt::manifest)
-target_compile_features(dibyt_security PUBLIC cxx_std_20)
-dibyt_apply_warnings(dibyt_security)
-
-# Target 10: Thin CLI Application Executable
-add_executable(dibyt-cli
-    apps/dibyt-cli/src/main.cpp
-    apps/dibyt-cli/src/cli_parser.cpp
-)
-target_include_directories(dibyt-cli PRIVATE apps/dibyt-cli/src)
-target_link_libraries(dibyt-cli PRIVATE
-    dibyt::core
-    dibyt::manifest
-    dibyt::protocol
-    dibyt::networking
-    dibyt::transfer
-    dibyt::storage
-    dibyt::scheduler
-    dibyt::observability
-    dibyt::security
-)
-dibyt_apply_warnings(dibyt-cli)
-set_target_properties(dibyt-cli PROPERTIES OUTPUT_NAME "dibyt")
-
-# Target 11: Thin Server Application Executable Skeleton
-add_executable(dibyt-server
-    apps/dibyt-server/src/main.cpp
-)
-target_link_libraries(dibyt-server PRIVATE
-    dibyt::core
-    dibyt::manifest
-    dibyt::protocol
-    dibyt::networking
-    dibyt::transfer
-    dibyt::storage
-    dibyt::scheduler
-    dibyt::observability
-    dibyt::security
-    dibyt::api
-)
+# Server daemon: `dibyt-server`.
+add_executable(dibyt-server apps/server/main.cpp)
+target_link_libraries(dibyt-server PRIVATE dibyt_server dibyt_api)
 dibyt_apply_warnings(dibyt-server)
 
-# Target 12: Embedded Management REST API Application
-add_library(dibyt-api STATIC
-    apps/dibyt-api/src/router.cpp
-)
+# `cmake --install` layout, used by scripts/package-linux.sh for the release archives.
+include(GNUInstallDirs)
+install(TARGETS dibyt dibyt-server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/dibyt)
+install(FILES deploy/systemd/dibyt.service deploy/compose/config/dibyt.env
+        DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/dibyt)
 
-add_library(dibyt::api ALIAS dibyt-api)
-
-target_include_directories(dibyt-api PUBLIC
-    apps/dibyt-api/include
-)
-
-target_link_libraries(dibyt-api PUBLIC
-    dibyt::core
-    dibyt::storage
-    dibyt::security
-    dibyt::observability
-)
-
-dibyt_apply_warnings(dibyt-api)
-
-# Testing & Verification
 if(DIBYT_BUILD_TESTS)
     enable_testing()
 
-    add_executable(test_core_smoke
-        tests/unit/core/test_core_smoke.cpp
-    )
-    target_link_libraries(test_core_smoke PRIVATE dibyt::core)
-    dibyt_configure_test(test_core_smoke)
-    add_test(NAME CoreSmokeTest COMMAND test_core_smoke)
+    # One executable per test file; assertions stay active in Release builds.
+    function(dibyt_add_test name source)
+        add_executable(${name} ${source})
+        target_link_libraries(${name} PRIVATE ${ARGN})
+        target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/support)
+        dibyt_apply_warnings(${name})
+        target_compile_options(${name} PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>)
+        add_test(NAME ${name} COMMAND ${name})
+    endfunction()
 
-    add_executable(test_cli_parser
-        tests/unit/core/test_cli_parser.cpp
-        apps/dibyt-cli/src/cli_parser.cpp
-    )
-    target_include_directories(test_cli_parser PRIVATE apps/dibyt-cli/src)
-    target_link_libraries(test_cli_parser PRIVATE dibyt::core)
-    dibyt_configure_test(test_cli_parser)
-    add_test(NAME CliParserUnitTest COMMAND test_cli_parser)
+    dibyt_add_test(test_contracts tests/common/test_contracts.cpp dibyt_common)
+    target_include_directories(test_contracts PRIVATE tests/support)
+    target_compile_definitions(test_contracts PRIVATE
+        DIBYT_CONTRACT_JSON="${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/contract.json")
+    dibyt_add_test(test_core_smoke tests/common/test_core_smoke.cpp dibyt_common)
+    dibyt_add_test(test_manifest tests/common/test_manifest.cpp dibyt_common)
+    dibyt_add_test(test_protocol tests/common/test_protocol.cpp dibyt_common)
+    dibyt_add_test(test_protocol_fuzz tests/common/test_protocol_fuzz.cpp dibyt_common)
+    dibyt_add_test(test_tcp tests/common/test_tcp.cpp dibyt_common)
+    dibyt_add_test(test_database tests/common/test_database.cpp dibyt_common)
+    dibyt_add_test(test_observability tests/common/test_observability.cpp dibyt_common)
+    dibyt_add_test(test_security tests/common/test_security.cpp dibyt_common)
+    dibyt_add_test(test_staging tests/common/test_staging.cpp dibyt_common)
+    dibyt_add_test(test_checkpoint tests/common/test_checkpoint.cpp dibyt_common)
+    dibyt_add_test(test_home tests/common/test_home.cpp dibyt_common)
+    dibyt_add_test(test_scheduler tests/common/test_scheduler.cpp dibyt_common)
+    dibyt_add_test(test_restart_recovery tests/common/test_restart_recovery.cpp dibyt_common)
+    dibyt_add_test(test_engine tests/common/test_engine.cpp dibyt_common)
+    dibyt_add_test(test_recovery tests/common/test_recovery.cpp dibyt_common)
+    dibyt_add_test(test_fault_injection tests/common/test_fault_injection.cpp dibyt_common)
 
-    add_executable(test_manifest
-        tests/unit/manifest/test_manifest.cpp
-    )
-    target_link_libraries(test_manifest PRIVATE dibyt::core dibyt::manifest)
-    dibyt_configure_test(test_manifest)
-    add_test(NAME ManifestUnitTest COMMAND test_manifest)
+    dibyt_add_test(test_cli_parser tests/client/test_cli_parser.cpp dibyt_common)
+    target_sources(test_cli_parser PRIVATE apps/client/cli_parser.cpp)
+    target_include_directories(test_cli_parser PRIVATE apps/client)
 
-    add_executable(test_protocol
-        tests/unit/protocol/test_protocol.cpp
-    )
-    target_link_libraries(test_protocol PRIVATE dibyt::core dibyt::protocol)
-    dibyt_configure_test(test_protocol)
-    add_test(NAME ProtocolUnitTest COMMAND test_protocol)
+    dibyt_add_test(test_server tests/server/test_server.cpp dibyt_server)
+    set_tests_properties(test_server PROPERTIES TIMEOUT 120)
 
-    add_executable(test_tcp
-        tests/unit/networking/test_tcp.cpp
-    )
-    target_link_libraries(test_tcp PRIVATE dibyt::core dibyt::protocol dibyt::networking)
-    dibyt_configure_test(test_tcp)
-    add_test(NAME TcpTransportUnitTest COMMAND test_tcp)
+    dibyt_add_test(test_remote_transfer tests/server/test_remote_transfer.cpp dibyt_server)
+    set_tests_properties(test_remote_transfer PROPERTIES TIMEOUT 120)
+    dibyt_add_test(test_pause_resume tests/server/test_pause_resume.cpp dibyt_server)
+    set_tests_properties(test_pause_resume PROPERTIES TIMEOUT 600)
+    dibyt_add_test(test_share_access tests/server/test_share_access.cpp dibyt_server)
+    set_tests_properties(test_share_access PROPERTIES TIMEOUT 120)
 
-    add_executable(test_staging
-        tests/unit/transfer/test_staging.cpp
-    )
-    target_link_libraries(test_staging PRIVATE dibyt::core dibyt::manifest dibyt::transfer)
-    dibyt_configure_test(test_staging)
-    add_test(NAME StagingUnitTest COMMAND test_staging)
+    # Two independent processes: `dibyt-server` serves a folder published with
+    # `dibyt publish --db`, and `dibyt fetch` downloads it over TCP.
+    if(UNIX)
+        add_test(NAME test_two_process_transfer
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/two_process_transfer.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_two_process_transfer PROPERTIES TIMEOUT 120)
 
-    add_executable(test_database
-        tests/unit/storage/test_database.cpp
-    )
-    target_link_libraries(test_database PRIVATE dibyt::core dibyt::storage)
-    dibyt_configure_test(test_database)
-    add_test(NAME StorageDatabaseUnitTest COMMAND test_database)
+        # Receiver and sender killed mid-transfer, Ctrl+C pause, cancel, disk full.
+        add_test(NAME test_crash_resume
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/crash_resume.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_crash_resume PROPERTIES TIMEOUT 300)
 
-    add_executable(test_checkpoint
-        tests/unit/transfer/test_checkpoint.cpp
-    )
-    target_link_libraries(test_checkpoint PRIVATE dibyt::core dibyt::storage dibyt::transfer)
-    dibyt_configure_test(test_checkpoint)
-    add_test(NAME CheckpointUnitTest COMMAND test_checkpoint)
+        # Local mode without a cloud account: init, config, publish, server + local API, fetch.
+        add_test(NAME test_local_mode
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/local_mode.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server>)
+        set_tests_properties(test_local_mode PROPERTIES TIMEOUT 120)
 
-    add_executable(test_scheduler
-        tests/unit/scheduler/test_scheduler.cpp
-    )
-    target_link_libraries(test_scheduler PRIVATE dibyt::core dibyt::storage dibyt::scheduler)
-    dibyt_configure_test(test_scheduler)
-    add_test(NAME SchedulerUnitTest COMMAND test_scheduler)
+        # Agent + real cloud service + PostgreSQL. Skipped (77) without Node.js and
+        # DIBYT_CLOUD_E2E_DATABASE_URL; run `npm ci` in apps/cloud first.
+        add_test(NAME test_cloud_sync_e2e
+                 COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cloud_sync.sh
+                         $<TARGET_FILE:dibyt> $<TARGET_FILE:dibyt-server> ${CMAKE_CURRENT_SOURCE_DIR}/apps/cloud)
+        set_tests_properties(test_cloud_sync_e2e PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+    endif()
 
-    add_executable(test_engine
-        tests/unit/transfer/test_engine.cpp
-    )
-    target_link_libraries(test_engine PRIVATE
-        dibyt::core
-        dibyt::manifest
-        dibyt::storage
-        dibyt::scheduler
-        dibyt::transfer
-        dibyt::networking
-        dibyt::protocol
-    )
-    dibyt_configure_test(test_engine)
-    add_test(NAME EngineParallelTransferTest COMMAND test_engine)
+    dibyt_add_test(test_api tests/api/test_api.cpp dibyt_api)
 
-    add_executable(test_recovery
-        tests/unit/transfer/test_recovery.cpp
-    )
-    target_link_libraries(test_recovery PRIVATE dibyt::core dibyt::transfer)
-    dibyt_configure_test(test_recovery)
-    add_test(NAME FaultRecoveryUnitTest COMMAND test_recovery)
+    dibyt_add_test(test_http_client tests/common/test_http_client.cpp dibyt_common)
+    if(OPENSSL_FOUND)
+        target_link_libraries(test_http_client PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_compile_definitions(test_http_client PRIVATE DIBYT_WITH_TLS=1
+            DIBYT_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    endif()
+    dibyt_add_test(test_cloud_sync tests/common/test_cloud_sync.cpp dibyt_server dibyt_json)
+    set_tests_properties(test_cloud_sync PROPERTIES TIMEOUT 120)
 
-    add_executable(test_observability
-        tests/unit/observability/test_observability.cpp
-    )
-    target_link_libraries(test_observability PRIVATE dibyt::core dibyt::observability)
-    dibyt_configure_test(test_observability)
-    add_test(NAME ObservabilityUnitTest COMMAND test_observability)
-
-    add_executable(test_security
-        tests/unit/security/test_security.cpp
-    )
-    target_link_libraries(test_security PRIVATE dibyt::core dibyt::manifest dibyt::security)
-    dibyt_configure_test(test_security)
-    add_test(NAME SecurityUnitTest COMMAND test_security)
-
-    add_executable(test_api
-        tests/unit/api/test_api.cpp
-        apps/dibyt-api/src/router.cpp
-    )
-    target_include_directories(test_api PRIVATE apps/dibyt-api/include)
-    target_link_libraries(test_api PRIVATE
-        dibyt::core
-        dibyt::manifest
-        dibyt::storage
-        dibyt::security
-        dibyt::observability
-    )
-    dibyt_configure_test(test_api)
-    add_test(NAME RestApiUnitTest COMMAND test_api)
-
-    add_executable(test_fault_injection
-        tests/fault_injection/test_fault_injection.cpp
-    )
-    target_link_libraries(test_fault_injection PRIVATE dibyt::core dibyt::storage dibyt::transfer)
-    dibyt_configure_test(test_fault_injection)
-    add_test(NAME FaultInjectionUnitTest COMMAND test_fault_injection)
-
-    add_executable(benchmark_runner
-        benchmarks/harness/benchmark_runner.cpp
-    )
-    target_link_libraries(benchmark_runner PRIVATE
-        dibyt::core
-        dibyt::manifest
-        dibyt::storage
-        dibyt::scheduler
-        dibyt::transfer
-        dibyt::networking
-        dibyt::protocol
-    )
+    add_executable(benchmark_runner benchmarks/benchmark_runner.cpp)
+    target_link_libraries(benchmark_runner PRIVATE dibyt_common)
     dibyt_apply_warnings(benchmark_runner)
+endif()
+
+# libFuzzer target for the DFP/1 decoders. Run: ./fuzz_protocol -max_total_time=60
+if(DIBYT_BUILD_FUZZERS)
+    add_executable(fuzz_protocol tests/fuzz/fuzz_protocol.cpp)
+    target_include_directories(fuzz_protocol PRIVATE tests/support)
+    target_link_libraries(fuzz_protocol PRIVATE dibyt_common)
+    target_link_options(fuzz_protocol PRIVATE -fsanitize=fuzzer)
+    dibyt_apply_warnings(fuzz_protocol)
 endif()
