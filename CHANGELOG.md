@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Validation (Phase 13)
+- `tests/e2e/validate_perf.sh`: large file, 5000 small files, edge-case trees, network delay and loss, and a source changed after publishing, all checked by SHA-256, with throughput, CPU and memory. Results and the full test matrix: `docs/operations/VALIDATION.md`.
+
 ### Packaging and deployment (Phase 12)
 - One version source (`project(VERSION)` in CMakeLists.txt); dev builds report `-dev`. `scripts/check-version.sh` keeps the cloud, dashboard and release tag equal.
 - Linux release files from `scripts/package-linux.sh`: `dibyt-<v>-linux-x86_64.tar.gz`, `dibyt_<v>_amd64.deb` (service user, systemd unit, `/etc/dibyt/dibyt.env`) and `SHA256SUMS`. Builds are reproducible. Tagged releases get Sigstore build-provenance attestations and images on ghcr.io.
