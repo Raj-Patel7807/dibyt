@@ -5,6 +5,9 @@
 | Component | Version | License | Use |
 |---|---|---|---|
 | SQLite amalgamation | 3.55.0 | Public domain | Agent-local state store. Fetched by CMake from a pinned URL and verified by SHA3-256; not redistributed in this repository. |
+| nlohmann/json | 3.11.3 | MIT | Parses cloud API replies in the agent. Fetched by CMake from a pinned URL and verified by SHA-256; not redistributed in this repository. |
+| OpenSSL | 3.x (system library) | Apache-2.0 | TLS 1.3 for data-plane and cloud connections. Linked from the operating system; the `.deb` depends on `libssl3`. |
+| Cloud npm packages (`pg` and dev tools) | see `apps/cloud/package.json` | MIT and compatible | Cloud control plane runtime and tests |
 | Dashboard npm packages | see `apps/dashboard/package.json` | MIT and compatible | Web dashboard build and tests |
 
 ## Historical academic material

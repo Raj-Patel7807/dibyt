@@ -1,201 +1,426 @@
-# Dibyt — Move data. Recover by design.
+<p align="center">
+  <img src="docs/images/logo.svg" width="64" height="64" alt="Dibyt logo">
+</p>
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
-[![Status](https://img.shields.io/badge/status-release%20candidate-yellow.svg)](docs/RELEASE.md)
+<h1 align="center">Dibyt</h1>
 
-Dibyt is a local-first file distribution system written in C++20. A publisher's local Dibyt agent
-scans, hashes, and serves a collection; recipients download it through their own agent with parallel
-streams, checkpoints, resume, and SHA-256 verification. An optional cloud control plane manages
-accounts, devices, share links, transfer history, and remote controls. It stores metadata only, never
-file contents.
+<p align="center"><b>Move data. Recover by design.</b><br>
+A self-hosted, parallel, resumable file distribution system written in C++20.</p>
 
-> **Status: 0.1.0 release candidate, Linux only.** The verdict and its evidence are in
-> [docs/RELEASE.md](docs/RELEASE.md) (READY WITH LIMITATIONS). Networked transfer with resume and
-> SHA-256 checks, TLS 1.3 with pinned certificates, the local HTTP API, the cloud control plane,
-> share links, remote commands and the web dashboard are implemented and tested. Linux packages
-> and Docker images are built in CI. Windows builds but is not supported yet; there is no relay, so
-> a receiver needs a network path to the publisher. See the [Endgame Plan](docs/ENDGAME-PLAN.md)
-> for the inventory and the [Decision Log](docs/decision.md) for product direction.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-blue.svg" alt="C++20">
+  <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey.svg" alt="Platform: Linux x86_64">
+  <a href="docs/RELEASE.md"><img src="https://img.shields.io/badge/release-0.1.0%20candidate-yellow.svg" alt="Release 0.1.0 candidate"></a>
+</p>
 
 ---
 
-## What works today
+## Contents
 
-| Feature | State |
+[Overview](#overview) · [Features](#features) · [Screenshots](#screenshots) · [Tech stack](#technology-stack) ·
+[Architecture](#system-architecture) · [Project structure](#project-structure) · [Getting started](#getting-started) ·
+[Configuration](#configuration) · [How it works](#how-it-works) · [API](#api) · [Testing](#testing-and-benchmarks) ·
+[Docker](#docker-and-deployment) · [Limitations](#limitations-and-project-status) · [Roadmap](#roadmap) · [License](#license-and-acknowledgements)
+
+## Overview
+
+Dibyt moves folders of files from one machine to another, reliably. A **publisher** runs the Dibyt
+agent next to the files. A **receiver** downloads them with their own agent over an encrypted TCP
+connection. The download uses several parallel workers, survives crashes and network drops, and
+checks every file with SHA-256 before it appears in the destination.
+
+**The problem it solves.** Copying large data sets between machines with `scp` or a browser
+download is fragile. When the connection drops, you often start again. Nothing tells you the files
+arrived intact, and sharing access means handing out SSH accounts. Dibyt keeps durable progress,
+resumes from the last verified block, verifies every file, and shares access with scoped,
+revocable links.
+
+**Why it was built.** Dibyt grew out of a Computer Networks course project
+([legacy/cn-project](legacy/cn-project/README.md)). It turns the ideas from that course into a
+working product:
+- a binary protocol over TCP;
+- chunked transfers;
+- parallelism;
+- crash recovery;
+- integrity checks;
+- transport security.
+
+**Who it is for.** Developers and small teams who move data sets, build outputs or media between
+their own machines, or to people they share with, and who want to keep the files on their own
+hardware.
+
+Dibyt has two optional halves:
+
+| Part | What it does | Needed for |
+|---|---|---|
+| **Agent** (C++: `dibyt`, `dibyt-server`) | Publishes folders, serves them, downloads, verifies, resumes | Everything. Works fully on its own (local / self-hosted mode) |
+| **Cloud** (Node.js + PostgreSQL) and **dashboard** (React) | Accounts, devices, share links, transfer history, remote pause/resume | Sharing with people and controlling agents from a browser. Stores metadata only, **never file bytes** |
+
+## Features
+
+### Implemented and tested
+
+| Feature | What you can do |
 |---|---|
-| Collection scan with path sanitization and SHA-256 manifest | Implemented |
-| Contract v1: IDs, transfer and command state machines, error codes ([spec](docs/architecture/CONTRACTS.md)) | Implemented in C++ and TypeScript, tested against `contracts/v1/contract.json` |
-| Binary frame codec (24-byte header, CRC32, 16 MiB payload cap) and typed handshake/manifest/error payloads | Implemented |
-| Staging with SHA-256 verification and atomic rename | Implemented |
-| Local state in SQLite (transfers, tasks, checkpoints, leases) with migrations and crash recovery | Implemented |
-| Parallel transfer engine | Implemented: remote download from `dibyt-server` over TCP (one authenticated session per worker) and local folder copy; every file SHA-256 verified before an atomic move |
-| `dibyt-server` data plane: token handshake, manifest serving, file chunks for published files only, limits, timeouts, graceful shutdown | Implemented |
-| Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
-| Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
-| Web dashboard (`apps/dashboard`) | Implemented: served by the cloud on its own origin. Devices with online state, collections (no publish or upload: that stays in the CLI), share links, transfers with pause/resume/cancel/retry that show pending until the agent confirms, activity and security log, and a local agent panel |
-| Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)) |
-| Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
-| Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. The receiver pins the publisher's TLS certificate |
-| Release packaging and deployment | Implemented: reproducible `.tar.gz` and `.deb` for Linux x86_64, Docker images and a Compose stack for the cloud ([guide](docs/operations/DEPLOYMENT.md)) |
-| Browser-only downloads, relay, Windows and macOS | Not available in v1 (downloads go through the agent) |
+| **Publish** | `dibyt publish` scans a folder, hashes every file (SHA-256) and records an immutable manifest version in a local SQLite database. Unsafe paths are rejected |
+| **Serve** | `dibyt-server` serves published collections over DFP/1, Dibyt's binary protocol, on TCP. It serves only files listed in a manifest, inside a filesystem jail, with bounded connections and timeouts |
+| **Encrypted transfer** | Every data connection uses TLS 1.3. Each agent has its own certificate; receivers pin its SHA-256 fingerprint, and the access token is sent only after the pin matches |
+| **Parallel download** | `dibyt fetch` downloads with up to 32 workers, scheduled by file size (largest first), one TCP/TLS session per worker |
+| **Integrity** | Every file is checked against its manifest SHA-256 before an atomic rename into place. Existing files are never replaced unless you pass `--overwrite` |
+| **Resume and recovery** | Progress is checkpointed (fsync, then SQLite). After a crash, Ctrl+C, network loss or a killed server, `dibyt resume` re-checks the staged blocks and downloads only what is missing or damaged |
+| **Pause / resume / cancel / retry** | From the CLI, the local HTTP API, or the website (website commands are shown as *pending* until the agent confirms) |
+| **Local HTTP API** | Loopback-only JSON API inside `dibyt-server`: status, collections, transfers, pause, cancel |
+| **Cloud control plane** | Accounts, devices with online status, collection metadata (totals only), share links, transfer history, activity and audit log |
+| **Share links** | Expiry, download limit, view-only, login required, revoke. Receivers need no account: `dibyt fetch --share <link>` downloads **directly from the publisher**, never through the cloud |
+| **Web dashboard** | Overview, devices, collections, share links, transfers with live controls, activity log and settings. Responsive, keyboard-friendly, light and dark themes |
+| **Packaging** | Reproducible Linux `.tar.gz` and `.deb`, Docker images, and a Compose stack for the cloud |
 
-## Repository layout
+### Partial
+
+- **Platforms:** Linux x86_64 is supported. Windows compiles (CI cross-build) but is not supported yet: that build has no TLS, and non-ASCII file names are converted wrongly.
+- **Speed on slow links:** each worker keeps one 1 MiB chunk in flight, so throughput drops on high-latency links ([measurements](docs/operations/VALIDATION.md#6-measured-performance)).
+
+### Not available
+
+- A relay or NAT traversal. The receiver needs a network path to the publisher (same LAN, a public address, a port forward, or an always-on self-hosted host).
+- Browser-only downloads. Downloads always go through the agent.
+- Uploading or publishing from the website. Publishing happens only through the local CLI.
+
+## Screenshots
+
+Real captures of the dashboard served by the cloud (a fresh account, so the lists are empty):
+
+| Overview | Sign in |
+|---|---|
+| ![Dashboard overview](docs/images/dashboard-overview.png) | ![Sign in page](docs/images/dashboard-sign-in.png) |
+
+There is no public live demo.
+
+## Technology stack
+
+| Area | Technology | Role |
+|---|---|---|
+| Agent | C++20, CMake 3.22+, GCC 12 / Clang 14 | `dibyt` CLI and `dibyt-server` daemon; warnings as errors |
+| Networking | POSIX/Winsock TCP, OpenSSL 3 (TLS 1.3) | DFP/1 data plane, HTTPS to the cloud |
+| Protocol | DFP/1: 24-byte header, CRC32, 16 MiB payload cap | Handshake, manifest, chunk requests ([PROTOCOL.md](docs/protocol/PROTOCOL.md)) |
+| Agent storage | SQLite (pinned, hash-verified via CMake FetchContent) | Collections, manifests, transfers, checkpoints, leases |
+| JSON | nlohmann/json (pinned) | Parsing cloud replies |
+| Cloud | Node.js 24 + TypeScript (`node:http`, no framework), `pg` | Accounts, devices, shares, commands, events |
+| Cloud database | PostgreSQL 16 | Metadata only; plain SQL migrations |
+| Dashboard | React 19, React Router, Vite | Web interface, served on the cloud's origin with a strict CSP |
+| Packaging | Docker, Docker Compose, Nginx (unprivileged), `.deb` | Images, cloud stack, Linux packages |
+| Testing | CTest, Node test runner, Vitest, libFuzzer, ASan/UBSan, cppcheck | Unit, integration, end-to-end, fuzzing, static analysis |
+| CI | GitHub Actions | Build, test, lint, sanitizers, fuzzing, packaging, Compose test, release |
+
+## System architecture
+
+```mermaid
+flowchart LR
+    subgraph Publisher machine
+        CLI1[dibyt CLI] -->|publish| DB1[(SQLite state)]
+        SRV[dibyt-server] --- DB1
+        SRV --- API[Local HTTP API<br/>127.0.0.1:9081]
+        FS1[/Published files/] --- SRV
+    end
+    subgraph Receiver machine
+        CLI2[dibyt fetch / resume] --- DB2[(SQLite state)]
+        CLI2 --> STG[/Staging, verify, rename/]
+    end
+    subgraph Cloud optional
+        WEB[Dashboard] --> CLOUD[Cloud API]
+        CLOUD --- PG[(PostgreSQL)]
+    end
+    CLI2 == "DFP/1 inside TLS 1.3<br/>file bytes" ==> SRV
+    SRV -. "HTTPS long polling<br/>metadata, commands" .-> CLOUD
+    CLI2 -. "redeem share link" .-> CLOUD
+```
+
+- **Data plane:** file bytes move only from agent to agent over DFP/1 inside TLS 1.3.
+- **Control plane:** agents always open the connection to the cloud (HTTPS long polling), so they work behind NAT with no inbound port. The cloud only ever sees metadata and commands.
+- **Local API:** loopback only, for scripts and local tools. Every request needs a bearer token.
+
+Details: [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md), [CONTRACTS.md](docs/architecture/CONTRACTS.md), [PROTOCOL.md](docs/protocol/PROTOCOL.md).
+
+## Project structure
 
 ```text
 apps/
-  client/      dibyt CLI (publish, fetch, resume, share, cloud link, ...)
-  server/      dibyt-server daemon (DFP/1 data plane)
-  api/         local HTTP API: router and loopback listener (run inside dibyt-server)
-  cloud/       cloud control plane (Node.js + PostgreSQL)
-  dashboard/   React web dashboard
+  client/       dibyt CLI: argument parsing and commands
+  server/       dibyt-server entry point (data plane, local API, cloud sync)
+  api/          local HTTP API: router and loopback listener
+  cloud/        cloud control plane (Node.js + TypeScript) and SQL migrations
+  dashboard/    React web dashboard
 src/
-  common/      shared C++ library: types, errors, contracts, logging, config
-    manifest/  networking/  protocol/  security/  storage/  transfer/
-  server/      data-plane server sessions and handshake
-contracts/v1/  shared contract (C++ and TypeScript are tested against it)
-tests/         common/, client/, server/, api/, e2e/, deploy/, packaging/, fuzz/
-scripts/       packaging and version checks
-benchmarks/  deploy/  docs/  legacy/cn-project/ (original course project)
+  common/       shared C++ library
+    manifest/     folder scanning, path rules, SHA-256 manifests
+    networking/   TCP, TLS, HTTP client
+    protocol/     DFP/1 frame codec and messages
+    security/     token auth and filesystem jail
+    storage/      SQLite database and migrations
+    transfer/     engine, scheduler, checkpoints, staging, resume
+  server/       data-plane sessions and handshake
+contracts/v1/   shared contract (IDs, state machines, error codes)
+tests/          C++ unit/integration tests, e2e scripts, fuzzing, packaging and deploy tests
+benchmarks/     local disk-to-disk benchmark
+deploy/         Docker files, Nginx config, Compose files, systemd unit
+scripts/        Linux packaging and version check
+docs/           architecture, protocol, operations, security, decisions
+legacy/cn-project/  the original Computer Networks course project (kept unchanged)
 ```
 
-## Build and test
+## Getting started
 
-Prerequisites: a C++20 compiler (GCC 12+ or Clang 14+), CMake 3.22+, Ninja or Make. The first
-configure downloads the pinned SQLite amalgamation (see [STORAGE.md](docs/design/STORAGE.md)).
+### Prerequisites
+
+- Linux x86_64 with GCC 12+ (or Clang 14+), CMake 3.22+ and Ninja.
+- OpenSSL 3 development files (`libssl-dev`). Without them, transfers work on loopback only.
+- Optional: Node.js 22.18+ (24 recommended) and Docker, for the cloud and the dashboard.
+- The first CMake configure downloads SQLite and nlohmann/json, pinned and hash-checked.
+
+### Build and test
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDIBYT_BUILD_TESTS=ON
+git clone <repository-url> dibyt && cd dibyt
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/benchmark_runner      # local disk-to-disk benchmark, not network throughput
 ```
 
-Dashboard:
+The programs are `build/dibyt` and `build/dibyt-server`. On Debian or Ubuntu you can instead
+install a release package: `sudo apt install ./dibyt_0.1.0_amd64.deb`.
+
+### Share a folder between two machines (no cloud)
+
+On the **publisher**:
 
 ```bash
-npm --prefix apps/dashboard ci
-npm --prefix apps/dashboard run lint
-npm --prefix apps/dashboard run test
-npm --prefix apps/dashboard run build
-npm --prefix apps/dashboard run test:cloud   # builds, starts the real cloud + PostgreSQL (Docker), tests against it
+dibyt init                                   # agent home (~/.dibyt): config, access token, database
+dibyt config set data_bind 0.0.0.0           # let other machines connect (open port 9080/TCP)
+dibyt publish --path ~/datasets/run-42 --name run-42
+dibyt-server                                 # prints "TLS fingerprint sha256:..." and the collection is served
 ```
 
-To use the dashboard, start the cloud with `DASHBOARD_DIR=apps/dashboard/dist` and open the cloud's
-address ([CLOUD.md](docs/operations/CLOUD.md)). For development, run the cloud and then
+On the **receiver** (token and fingerprint come from the publisher):
+
+```bash
+DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ID> --host <publisher-ip> --port 9080 \
+    --fingerprint sha256:<fingerprint> --dest ~/downloads/run-42 --workers 4
+```
+
+Stop it at any time with Ctrl+C, then continue:
+
+```bash
+dibyt transfers list
+dibyt resume --transfer trf_<ID>             # only missing or damaged blocks are downloaded
+dibyt cancel --transfer trf_<ID>             # or give up and delete partial files
+```
+
+Run `dibyt help <command>` for every option. Full guide: [LOCAL_MODE.md](docs/operations/LOCAL_MODE.md).
+
+### Run the cloud and the dashboard
+
+```bash
+npm --prefix apps/cloud ci
+npm --prefix apps/dashboard ci && npm --prefix apps/dashboard run build
+DATABASE_URL=postgres://user:pass@127.0.0.1:5432/dibyt DASHBOARD_DIR=apps/dashboard/dist \
+    npm --prefix apps/cloud start            # http://127.0.0.1:8080
+```
+
+Then, in the dashboard:
+
+1. Create an account.
+2. Add a device.
+3. Link the agent: `dibyt cloud link --url <cloud-url> --device dev_<ID>`.
+4. Create share links for its collections.
+
+Receivers download with `dibyt fetch --share '<link>' --cloud <cloud-url> --dest <dir>`.
+
+For dashboard development with hot reload, run the cloud and then
 `DIBYT_CLOUD_URL=http://127.0.0.1:8080 npm --prefix apps/dashboard run dev` (port 3000).
 
-## CLI
+### With Docker
 
-No cloud account is needed. Full guide: [docs/operations/LOCAL_MODE.md](docs/operations/LOCAL_MODE.md).
+See [Docker and deployment](#docker-and-deployment).
+
+## Configuration
+
+| Where | Setting | Default | Meaning |
+|---|---|---|---|
+| Agent config (`dibyt config set`) | `data_bind`, `data_port` | `127.0.0.1`, `9080` | Data-plane address and port |
+| | `api_port` | `9081` | Local HTTP API (always on 127.0.0.1) |
+| | `advertise_endpoint` | empty | `host:port` that share receivers should connect to |
+| | `api_origins` | `http://127.0.0.1:3000,...` | Browser pages allowed to call the local API |
+| `dibyt-server` environment | `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_PORT`, `DIBYT_DB_PATH`, `DIBYT_TOKEN_FILE` | | Same settings for service and container use ([example](deploy/compose/config/dibyt.env)) |
+| `dibyt fetch` | `DIBYT_ACCESS_TOKEN` or `--token-file` | | Token for a self-hosted server |
+| Cloud environment | `DATABASE_URL` / `DATABASE_URL_FILE`, `DATABASE_PASSWORD_FILE` | required | PostgreSQL connection; secrets can come from files |
+| | `HOST`, `PORT` | `127.0.0.1`, `8080` | Listen address |
+| | `TRUST_PROXY`, `ALLOWED_ORIGINS` | off, empty | Proxy and CORS settings |
+| | `DASHBOARD_DIR` | empty | Serve the built dashboard on the same origin |
+| Dashboard (dev only) | `DIBYT_CLOUD_URL` | `http://127.0.0.1:8080` | Where the Vite dev server forwards `/api` |
+
+The cloud checks every setting at start and lists all problems at once
+(`node src/main.ts --check-config` checks them without starting). Full lists:
+[LOCAL_MODE.md](docs/operations/LOCAL_MODE.md) and [CLOUD.md](docs/operations/CLOUD.md).
+
+## How it works
+
+1. **Publish.** `dibyt publish` walks the folder and rejects absolute paths, `..`, and names that
+   are unsafe on any platform. It hashes every file with SHA-256 and stores the manifest as an
+   immutable version in SQLite. Publishing again with `--collection` adds a new version.
+2. **Serve.** `dibyt-server` makes its TLS key and certificate on first start and prints the
+   fingerprint. It listens for DFP/1 connections; each session must authenticate with a token or
+   a share grant inside TLS within a time limit.
+3. **Connect and check the manifest.** The receiver opens TLS, compares the certificate
+   fingerprint with its pin (constant-time), and only then sends its token. It asks for the
+   manifest and checks it as untrusted input: paths, sizes and totals.
+4. **Plan the work.** The receiver records the transfer and one task per file in its SQLite
+   database. A lease scheduler gives files to workers, largest first. Fencing tokens stop a
+   worker that lost its lease from writing.
+5. **Download chunks.** Each worker has its own TLS session and requests 1 MiB chunks of
+   manifest files only. The server re-checks size and modification time and refuses the last
+   chunk if the file changed since publishing.
+6. **Make progress durable.** Data goes to a staging file in `.dibyt-staging/`. Each checkpoint
+   is fsynced first and then recorded with the SHA-256 of its block, so an offset never points
+   to unsynced data.
+7. **Verify and finalize.** When a file is complete, its SHA-256 must match the manifest. Then it
+   is moved into place with an atomic rename, checked again against the filesystem jail. A
+   finished file is never left half-written.
+8. **Resume.** After a crash or pause, the staged blocks are hashed again. Dibyt keeps the
+   verified prefix and downloads the rest. Network errors are retried with exponential backoff.
+9. **Cloud and dashboard (optional).**
+   - `dibyt-server` long-polls the cloud and reports collection totals and transfer snapshots.
+   - It runs pause/resume/cancel/retry commands from the website and acknowledges them, and the
+     dashboard shows *pending* until then.
+   - A share link is redeemed for a short-lived grant. The publisher checks that grant live with
+     the cloud before it serves anything.
+
+## API
+
+### Local HTTP API (inside `dibyt-server`)
+
+Listens on `127.0.0.1:9081` only. Every `/api/v1` request needs `Authorization: Bearer <agent token>`.
+Browser calls are allowed only from `api_origins`; the `Host` header is checked too.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /health` | Liveness, product and version (no token) |
+| `GET /api/v1/status` | Agent status: version, ports, counts |
+| `GET /api/v1/collections` · `GET /api/v1/collections/{id}` | Published collections and one collection's manifest summary |
+| `GET /api/v1/transfers` · `GET /api/v1/transfers/{id}` | Transfers (paginated) and one transfer's progress |
+| `POST /api/v1/transfers/{id}/pause` · `POST /api/v1/transfers/{id}/cancel` | Pause or cancel a transfer run by this agent |
+
+Errors use one JSON envelope (`{"error": {"code", "message", "request_id"}}`). Resume and retry
+are CLI-only, because they run the download in the calling process.
+
+### Cloud API
+
+`/api/v1` on the cloud covers:
+- auth (register, login, refresh, logout);
+- devices and credentials;
+- the agent endpoints (heartbeat, collections, transfers, events, commands, grant checks);
+- shares, plus the public share lookup and redeem;
+- transfers, commands, activity and audit.
+
+The full table is in [CLOUD.md](docs/operations/CLOUD.md#api-overview). `GET /health` returns
+`{"status":"ok","version":"0.1.0"}`, or 503 when the database does not answer.
+
+## Testing and benchmarks
 
 ```bash
-# Create the agent home (~/.dibyt, or $DIBYT_HOME, or --home <dir>): config, token, database
-dibyt init
-dibyt config show
-dibyt config set data_bind 0.0.0.0          # serve other machines (open only the data port)
-
-# Publish a local folder (local CLI only); a new version of the same collection with --collection
-dibyt publish --path /path/to/data --name dataset_01 [--json]
-dibyt publish --path /path/to/data --collection col_<ULID>
-dibyt collections list
-dibyt collections show col_<ULID>
-
-# Serve: data plane on data_port, local HTTP API on 127.0.0.1:api_port (Ctrl+C stops)
-dibyt-server
-dibyt status                                  # agent home, counts, server and API reachability
-
-# On another machine: download a collection, verifying every file's SHA-256
-DIBYT_ACCESS_TOKEN=<token> dibyt fetch --collection col_<ULID> --host <server> --port 9080 \
-    --dest /path/to/downloads --workers 4 [--overwrite] [--json]
-# (or --token-file <file> instead of the environment variable)
-
-# Download from a share link (no cloud account needed); --files picks some paths
-dibyt fetch --share 'https://cloud.example.com/share#dsh_...' --cloud https://cloud.example.com \
-    --dest /path/to/downloads [--files docs/,big.bin]
-
-# Copy a local directory with parallel workers and SHA-256 verification
-dibyt fetch --path /path/to/source --dest /path/to/downloads --workers 4 [--overwrite] [--json]
-
-# Pause, resume or cancel a transfer (the ID is printed when fetch starts).
-# Ctrl+C during fetch or resume also pauses. Exit code 5 = paused, 6 = canceled.
-# --dest is only needed for transfers started from another agent home.
-dibyt transfers list
-dibyt status --transfer trf_...
-dibyt pause  --transfer trf_...
-dibyt resume --transfer trf_... [--token-file <file>] [--workers N]
-dibyt retry  --transfer trf_...               # resume, for a failed transfer only
-dibyt cancel --transfer trf_...
+ctest --test-dir build --output-on-failure            # 29 C++ tests incl. real two-process e2e
+npm --prefix apps/cloud test                          # needs TEST_DATABASE_URL (PostgreSQL)
+bash apps/cloud/test/run-with-postgres.sh             # same, with a throwaway PostgreSQL container
+npm --prefix apps/dashboard run lint && npm --prefix apps/dashboard run test
+npm --prefix apps/dashboard run build
+./build/benchmark_runner                              # local disk-to-disk benchmark
+bash tests/e2e/validate_perf.sh build/dibyt build/dibyt-server   # throughput, CPU, memory, faults
 ```
 
-`fetch` never replaces an existing file unless `--overwrite` is given. Downloads use TLS 1.3. For a server
-that is not on this machine, pass the fingerprint that `dibyt-server` prints at start:
-`--fingerprint sha256:<64 hex digits>` (share links carry it for you). A paused, failed or killed download continues with
-`dibyt resume`: staged bytes are kept only if their block hashes still match. `cancel` deletes partial
-files but keeps files that already finished. Share links: `dibyt fetch --share` (see the
-[Endgame Plan](docs/ENDGAME-PLAN.md)).
+Important integration tests:
 
-## Docker Compose
+| Test | What it covers |
+|---|---|
+| `test_two_process_transfer` | Two separate processes over TCP; every file compared by SHA-256 |
+| `test_crash_resume` | Receiver and sender killed with SIGKILL, Ctrl+C, cancel, disk full |
+| `test_cloud_sync_e2e` | Real agent + cloud + PostgreSQL: website resume, share links, revoke (needs `DIBYT_CLOUD_E2E_DATABASE_URL`) |
+| `test_protocol_fuzz`, `fuzz_protocol` | Fuzzing of every DFP/1 decoder |
+| `tests/deploy/compose_test.sh` | Compose install, backup/restore, upgrade and rollback |
 
-The cloud (PostgreSQL, the cloud API and the web front end with the dashboard):
+Measured on one machine over loopback with TLS (Release build, 12-CPU WSL2 container):
+- **512 MiB file:** 38 MiB/s;
+- **5000 small files:** about 87 files/s;
+- **20 ms delay with 1 % loss:** 2.6 MiB/s.
 
-```bash
-install -d -m 700 deploy/compose/secrets
-openssl rand -hex 32 > deploy/compose/secrets/postgres_password   # git-ignored
-docker compose up -d --build --wait                               # http://127.0.0.1:8080
-```
+Memory stayed around 12–22 MiB. Environment and method: [VALIDATION.md](docs/operations/VALIDATION.md).
+These are not comparisons with other tools.
 
-An always-on self-hosted host (`dibyt-server`, the DFP/1 data plane on `127.0.0.1:9080`):
+## Docker and deployment
 
-```bash
-printf '%s\n' "<a token of 16+ characters>" > deploy/compose/tokens   # git-ignored
-docker compose -f deploy/compose/self-hosted.yml up -d --build
-```
+| What | Command | Services and ports |
+|---|---|---|
+| Cloud stack | `install -d -m 700 deploy/compose/secrets && openssl rand -hex 32 > deploy/compose/secrets/postgres_password && docker compose up -d --build --wait` | `db` (PostgreSQL, internal network), `cloud` (API), `web` (Nginx + dashboard) on `127.0.0.1:8080`; volume `db_data` |
+| Self-hosted host | `printf '%s\n' "<token of 16+ chars>" > deploy/compose/tokens && docker compose -f deploy/compose/self-hosted.yml up -d --build` | `dibyt-server` on `127.0.0.1:9080`; volume `dibyt_data`; folders from `deploy/compose/files` (read-only) |
 
-TLS, DNS, firewall, backups, upgrades and the Linux packages are covered in
-[docs/operations/DEPLOYMENT.md](docs/operations/DEPLOYMENT.md).
+The containers:
+- run as non-root users with read-only file systems and no Linux capabilities;
+- have memory, CPU and process limits;
+- have health checks;
+- receive the database password as a secret file.
 
-## Server
+Put a TLS proxy (for example Caddy) in front of the web port. [DEPLOYMENT.md](docs/operations/DEPLOYMENT.md)
+covers:
+- DNS and TLS;
+- the firewall;
+- backups and restore;
+- migrations;
+- logs and monitoring;
+- upgrade and rollback.
 
-```bash
-# Tokens: one per line, at least 16 characters. Or set DIBYT_ACCESS_TOKEN for a single token.
-dibyt-server --db ~/.dibyt/state.db --token-file ~/.dibyt/tokens [--bind 127.0.0.1] [--port 9080] [--max-connections 16]
-```
+Nothing is deployed publicly. The Compose stack, packages and images were tested locally.
 
-The server listens on loopback by default, refuses to start without a token, and stops cleanly on
-SIGINT/SIGTERM. Environment equivalents: `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_PORT`, `DIBYT_DB_PATH`,
-`DIBYT_TOKEN_FILE`. Every connection uses TLS 1.3: on first start the server creates a key and a
-self-signed certificate (`<home>/tls/`, or `tls/` next to `--db`) and prints its fingerprint. Builds
-without OpenSSL 3 can only listen on loopback. Clients handshake and request manifests as described in
-[PROTOCOL.md](docs/protocol/PROTOCOL.md).
+## Limitations and project status
 
-## Architecture
+**Status:** 0.1.0 release candidate. The verdict is **READY WITH LIMITATIONS** for Linux x86_64;
+the evidence is in [RELEASE.md](docs/RELEASE.md).
 
-- **Control plane** (HTTP/JSON): accounts, devices, collection and transfer metadata, commands, and
-  activity. Website commands stay *pending* until the relevant agent acknowledges them.
-- **Data plane** (Dibyt TCP framing protocol): file bytes, preferably directly between authorized
-  devices. Only manifest-backed, authorized collection files are served.
-- **Local agent** (C++): scanning, hashing, transfer, verification, checkpoints, recovery, and
-  execution of authorized commands. Self-hosted use works without a cloud account.
+- Linux x86_64 only. Windows builds but is not supported; macOS is not built.
+- No relay: receivers need a network path to the publisher.
+- Not tuned for high-latency links (one chunk in flight per worker).
+- One cloud instance: rate limits live in memory.
+- The cloud speaks HTTP; TLS comes from a reverse proxy.
+- **Security residual risks** ([THREAT_MODEL.md §4](docs/security/THREAT_MODEL.md)):
+  - A symlink-swap race on the publisher, which needs write access to the published folder.
+  - A local token can read every collection on its agent.
+- **Not yet done:**
+  - GitHub Actions has not run on GitHub;
+  - no transfer between two physical machines;
+  - no low-memory or permission-denied tests.
 
-Details: [Architecture](docs/architecture/ARCHITECTURE.md),
-[Protocol](docs/protocol/PROTOCOL.md), [Decision Log](docs/decision.md).
+## Roadmap
+
+1. Pipeline several chunks per worker, to use the bandwidth of high-latency links.
+2. Windows support: OpenSSL in the Windows build and UTF-8-correct paths.
+3. Open files with `openat`/`O_NOFOLLOW` on the publisher, to close the symlink-swap race.
+4. Per-collection access tokens for self-hosted servers.
+5. A metrics endpoint for monitoring.
 
 ## Documentation
 
-- [Endgame Plan](docs/ENDGAME-PLAN.md): verified status
-- [Decision Log](docs/decision.md): product direction and technical decisions
-- [Architecture](docs/architecture/ARCHITECTURE.md) and [Contracts v1](docs/architecture/CONTRACTS.md)
-- [Protocol](docs/protocol/PROTOCOL.md)
-- [Local state storage](docs/design/STORAGE.md)
-- [Threat Model](docs/security/THREAT_MODEL.md)
-- [Deployment](docs/operations/DEPLOYMENT.md), [Cloud](docs/operations/CLOUD.md), [Local mode](docs/operations/LOCAL_MODE.md)
-- [Validation and performance](docs/operations/VALIDATION.md), [Release readiness](docs/RELEASE.md)
-- Academic predecessor: [legacy/cn-project](legacy/cn-project/README.md)
+| Document | Contents |
+|---|---|
+| [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md), [CONTRACTS.md](docs/architecture/CONTRACTS.md) | Components, data flow, shared contract |
+| [PROTOCOL.md](docs/protocol/PROTOCOL.md) | DFP/1 wire format and message types |
+| [STORAGE.md](docs/design/STORAGE.md) | Local SQLite schema and durability rules |
+| [LOCAL_MODE.md](docs/operations/LOCAL_MODE.md), [CLOUD.md](docs/operations/CLOUD.md), [DEPLOYMENT.md](docs/operations/DEPLOYMENT.md) | Running the agent, the cloud, and production deployment |
+| [VALIDATION.md](docs/operations/VALIDATION.md) | Test matrix and measured performance |
+| [THREAT_MODEL.md](docs/security/THREAT_MODEL.md), [SECURITY.md](SECURITY.md) | Threats, mitigations, reporting |
+| [decision.md](docs/decision.md), [ENDGAME-PLAN.md](docs/ENDGAME-PLAN.md), [RELEASE.md](docs/RELEASE.md) | Decisions, verified status, release readiness |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md) | How to contribute, change history |
 
-## License
+## License and acknowledgements
 
-- Dibyt source code and documentation are released under the **Apache License, Version 2.0**. See
-  [LICENSE](LICENSE) and [NOTICE](NOTICE).
-- Historical coursework in `legacy/cn-project/` is preserved for academic attribution. See
-  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Dibyt is licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE).
+Third-party components (SQLite, public domain; nlohmann/json, MIT; OpenSSL, Apache-2.0; and the
+npm packages of the cloud and dashboard) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Dibyt started as a Computer Networks course project, preserved in [legacy/cn-project](legacy/cn-project/README.md).
