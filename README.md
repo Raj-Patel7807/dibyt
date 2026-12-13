@@ -2,21 +2,21 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](CMakeLists.txt)
-[![Status](https://img.shields.io/badge/status-pre--alpha-orange.svg)](docs/ENDGAME-PLAN.md)
+[![Status](https://img.shields.io/badge/status-release%20candidate-yellow.svg)](docs/RELEASE.md)
 
 Dibyt is a local-first file distribution system written in C++20. A publisher's local Dibyt agent
 scans, hashes, and serves a collection; recipients download it through their own agent with parallel
-streams, checkpoints, resume, and SHA-256 verification. An optional cloud control plane will manage
+streams, checkpoints, resume, and SHA-256 verification. An optional cloud control plane manages
 accounts, devices, share links, transfer history, and remote controls. It stores metadata only, never
 file contents.
 
-> **Status: pre-alpha.** The core libraries (manifest scanning, SHA-256, frame codec, staging and
-> atomic finalization, lease scheduler, SQLite state with crash recovery) are implemented and tested.
-> Networked transfer with pause/resume, the local HTTP API, the cloud metadata API and agent-to-cloud
-> sync with remote commands, share-link downloads and the web dashboard are implemented. Data-plane
-> connections use TLS 1.3 with pinned certificates. Release packaging is **not implemented yet**.
-> See the [Endgame Plan](docs/ENDGAME-PLAN.md) for the verified inventory and roadmap, and the
-> [Decision Log](docs/decision.md) for product direction.
+> **Status: 0.1.0 release candidate, Linux only.** The verdict and its evidence are in
+> [docs/RELEASE.md](docs/RELEASE.md) (READY WITH LIMITATIONS). Networked transfer with resume and
+> SHA-256 checks, TLS 1.3 with pinned certificates, the local HTTP API, the cloud control plane,
+> share links, remote commands and the web dashboard are implemented and tested. Linux packages
+> and Docker images are built in CI. Windows builds but is not supported yet; there is no relay, so
+> a receiver needs a network path to the publisher. See the [Endgame Plan](docs/ENDGAME-PLAN.md)
+> for the inventory and the [Decision Log](docs/decision.md) for product direction.
 
 ---
 
@@ -34,25 +34,28 @@ file contents.
 | Pause, resume, cancel, and recovery after a crash | Implemented: `dibyt pause/resume/cancel`; resume re-checks staged data block by block and downloads only what is missing or damaged |
 | Local HTTP API (`apps/api`, served by `dibyt-server`) | Implemented: loopback only, bearer token, strict CORS and Host checks; status, collections, transfers, pause/cancel ([guide](docs/operations/LOCAL_MODE.md)) |
 | Web dashboard (`apps/dashboard`) | Implemented: served by the cloud on its own origin. Devices with online state, collections (no publish or upload: that stays in the CLI), share links, transfers with pause/resume/cancel/retry that show pending until the agent confirms, activity and security log, and a local agent panel |
-| Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)). The agent does not talk to it yet (Phase 08) |
+| Cloud control plane (`apps/cloud`) | Implemented: accounts, devices, collection metadata (totals only), shares, transfer history, events, audit ([guide](docs/operations/CLOUD.md)) |
 | Agent cloud sync and remote commands | Implemented: `dibyt cloud link`; `dibyt-server` connects out over HTTPS (no inbound port), reports collections (totals only) and transfers, and runs pause/resume/cancel/retry sent from the website. Pending vs confirmed is shown honestly |
 | Share links | Implemented: website share links (expiry, download limit, view-only, login required, revoke); `dibyt fetch --share` downloads straight from the publisher with a short-lived grant the publisher checks with the cloud; `--files` selects paths. The receiver pins the publisher's TLS certificate |
-| Share-link downloads | Not started |
+| Release packaging and deployment | Implemented: reproducible `.tar.gz` and `.deb` for Linux x86_64, Docker images and a Compose stack for the cloud ([guide](docs/operations/DEPLOYMENT.md)) |
+| Browser-only downloads, relay, Windows and macOS | Not available in v1 (downloads go through the agent) |
 
 ## Repository layout
 
 ```text
 apps/
-  client/      dibyt CLI (publish, fetch, status)
+  client/      dibyt CLI (publish, fetch, resume, share, cloud link, ...)
   server/      dibyt-server daemon (DFP/1 data plane)
   api/         local HTTP API: router and loopback listener (run inside dibyt-server)
+  cloud/       cloud control plane (Node.js + PostgreSQL)
   dashboard/   React web dashboard
 src/
   common/      shared C++ library: types, errors, contracts, logging, config
     manifest/  networking/  protocol/  security/  storage/  transfer/
   server/      data-plane server sessions and handshake
 contracts/v1/  shared contract (C++ and TypeScript are tested against it)
-tests/         common/, client/, server/, api/
+tests/         common/, client/, server/, api/, e2e/, deploy/, packaging/, fuzz/
+scripts/       packaging and version checks
 benchmarks/  deploy/  docs/  legacy/cn-project/ (original course project)
 ```
 
@@ -82,7 +85,7 @@ To use the dashboard, start the cloud with `DASHBOARD_DIR=apps/dashboard/dist` a
 address ([CLOUD.md](docs/operations/CLOUD.md)). For development, run the cloud and then
 `DIBYT_CLOUD_URL=http://127.0.0.1:8080 npm --prefix apps/dashboard run dev` (port 3000).
 
-## CLI (current behavior)
+## CLI
 
 No cloud account is needed. Full guide: [docs/operations/LOCAL_MODE.md](docs/operations/LOCAL_MODE.md).
 
@@ -152,7 +155,7 @@ docker compose -f deploy/compose/self-hosted.yml up -d --build
 TLS, DNS, firewall, backups, upgrades and the Linux packages are covered in
 [docs/operations/DEPLOYMENT.md](docs/operations/DEPLOYMENT.md).
 
-## Server (current behavior)
+## Server
 
 ```bash
 # Tokens: one per line, at least 16 characters. Or set DIBYT_ACCESS_TOKEN for a single token.
@@ -164,7 +167,7 @@ SIGINT/SIGTERM. Environment equivalents: `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_
 `DIBYT_TOKEN_FILE`. Every connection uses TLS 1.3: on first start the server creates a key and a
 self-signed certificate (`<home>/tls/`, or `tls/` next to `--db`) and prints its fingerprint. Builds
 without OpenSSL 3 can only listen on loopback. Clients handshake and request manifests as described in
-[PROTOCOL.md](docs/protocol/PROTOCOL.md); file download over the network arrives in the next phase.
+[PROTOCOL.md](docs/protocol/PROTOCOL.md).
 
 ## Architecture
 
@@ -175,17 +178,19 @@ without OpenSSL 3 can only listen on loopback. Clients handshake and request man
 - **Local agent** (C++): scanning, hashing, transfer, verification, checkpoints, recovery, and
   execution of authorized commands. Self-hosted use works without a cloud account.
 
-Details: [Architecture](docs/architecture/ARCHITECTURE.md) (target design),
+Details: [Architecture](docs/architecture/ARCHITECTURE.md),
 [Protocol](docs/protocol/PROTOCOL.md), [Decision Log](docs/decision.md).
 
 ## Documentation
 
-- [Endgame Plan](docs/ENDGAME-PLAN.md): verified status and roadmap
+- [Endgame Plan](docs/ENDGAME-PLAN.md): verified status
 - [Decision Log](docs/decision.md): product direction and technical decisions
 - [Architecture](docs/architecture/ARCHITECTURE.md) and [Contracts v1](docs/architecture/CONTRACTS.md)
 - [Protocol](docs/protocol/PROTOCOL.md)
 - [Local state storage](docs/design/STORAGE.md)
 - [Threat Model](docs/security/THREAT_MODEL.md)
+- [Deployment](docs/operations/DEPLOYMENT.md), [Cloud](docs/operations/CLOUD.md), [Local mode](docs/operations/LOCAL_MODE.md)
+- [Validation and performance](docs/operations/VALIDATION.md), [Release readiness](docs/RELEASE.md)
 - Academic predecessor: [legacy/cn-project](legacy/cn-project/README.md)
 
 ## License

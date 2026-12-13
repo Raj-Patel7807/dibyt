@@ -126,7 +126,7 @@ add_library(dibyt_server STATIC src/server/server.cpp)
 target_link_libraries(dibyt_server PUBLIC dibyt_common)
 dibyt_apply_warnings(dibyt_server)
 
-# Management REST API (in-process router; no HTTP listener yet).
+# Local HTTP API: router and loopback listener, run inside dibyt-server.
 add_library(dibyt_api STATIC apps/api/router.cpp apps/api/http_server.cpp)
 target_include_directories(dibyt_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/apps/api)
 target_link_libraries(dibyt_api PUBLIC dibyt_common)

@@ -86,7 +86,7 @@ fragment and the page sends no referrer; tokens and credentials are stored as SH
 cloud and in owner-only files on agents; secrets are never logged; old events, audit rows, sessions,
 grants and idempotency keys are deleted by the retention job.
 
-### Residual risks (not release-blocking, tracked for Phase 12–14)
+### Residual risks (not release-blocking; accepted for 0.1.0 in [RELEASE.md](../RELEASE.md))
 
 - **Symlink swap race on the publisher.** The server resolves a file through the jail and then opens
   it. Someone who can write inside the published folder could swap a symlink between those two steps

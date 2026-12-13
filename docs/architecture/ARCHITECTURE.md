@@ -1,11 +1,11 @@
 # System Architecture — Dibyt (v1)
 
-**Document status:** v1 target architecture. Contracts: [CONTRACTS.md](CONTRACTS.md). Decisions:
+**Document status:** v1 architecture, as built (0.1.0). Contracts: [CONTRACTS.md](CONTRACTS.md). Decisions:
 [decision.md](../decision.md).
 
-> **Implementation status:** this is the target design. Today only the core libraries exist (see
-> [ENDGAME-PLAN.md](../ENDGAME-PLAN.md)). SQLite persistence, the serving agent, local and cloud HTTP
-> APIs, and networked transfer are not built yet. Each section names the phase that delivers it.
+> **Implementation status:** every component below is built and tested (see
+> [ENDGAME-PLAN.md](../ENDGAME-PLAN.md) and [VALIDATION.md](../operations/VALIDATION.md)). Phase
+> numbers show when each part was delivered. Not in v1: a relay, browser-only downloads, Windows.
 
 ---
 
@@ -18,7 +18,7 @@
 | **Local store** | `src/common/storage` (SQLite, Phase 02) | Agent-local collections, manifests, transfers, durable offsets, executed command IDs, event outbox | Get shared between machines |
 | **Data-plane protocol** | `src/common/protocol`, `src/common/networking` | Framed binary TCP: handshake, manifest, leases, chunks, checkpoint acks | Carry control-plane metadata beyond the transfer |
 | **Local API** (Phase 06) | `apps/api` | Loopback HTTP/JSON for the local CLI and a local dashboard: status, transfers, controls | Bind to non-loopback interfaces by default; carry file bytes |
-| **Cloud control plane** (Phase 07) | new service | Accounts, devices, collection and share metadata, transfer snapshots, command queue, activity | Store or proxy file bytes |
+| **Cloud control plane** (Phase 07) | `apps/cloud` (Node.js + TypeScript) | Accounts, devices, collection and share metadata, transfer snapshots, command queue, activity | Store or proxy file bytes |
 | **Cloud database** (Phase 07) | PostgreSQL | Cloud metadata (D-007) | Hold file contents |
 | **Dashboard** (Phase 10) | `apps/dashboard` (React) | Website for devices, collections, shares, transfers, history, and controls, with honest pending/acknowledged state | Talk to agents directly; claim a command is done before the agent acknowledges it |
 
