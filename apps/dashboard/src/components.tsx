@@ -14,6 +14,27 @@ const NAV = [
   ['/settings', 'Settings'],
 ] as const;
 
+/** The Dibyt mark: a file split into chunks, drawn as three bars. */
+export function LogoMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false" className="mark">
+      <rect width="32" height="32" rx="8" />
+      <rect x="8" y="8" width="10" height="4" rx="2" fill="#fff" />
+      <rect x="8" y="14" width="16" height="4" rx="2" fill="#fff" />
+      <rect x="8" y="20" width="12" height="4" rx="2" fill="#fff" fillOpacity="0.7" />
+    </svg>
+  );
+}
+
+export function Logo() {
+  return (
+    <span className="brand">
+      <LogoMark />
+      Dibyt
+    </span>
+  );
+}
+
 export function Layout() {
   const { account, signOut } = useAuth();
   const online = useOnline();
@@ -23,7 +44,7 @@ export function Layout() {
         Skip to content
       </a>
       <header className="top">
-        <span className="brand">Dibyt</span>
+        <Logo />
         <nav aria-label="Main">
           <ul>
             {NAV.map(([to, label]) => (

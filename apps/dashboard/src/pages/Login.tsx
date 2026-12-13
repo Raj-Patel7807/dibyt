@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../auth';
-import { PageTitle } from '../components';
+import { Logo, PageTitle } from '../components';
 
 export function Login() {
   const { signIn } = useAuth();
@@ -29,6 +29,7 @@ export function Login() {
 
   return (
     <main id="main" className="login">
+      <Logo />
       <PageTitle title={create ? 'Create account' : 'Sign in'} />
       <p className="muted">
         The Dibyt cloud keeps track of your devices, collections, share links and transfers. Your files stay on
