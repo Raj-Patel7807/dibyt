@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/manifest/manifest.hpp"
@@ -41,6 +43,25 @@ int fuzz_round_trip(std::span<const uint8_t> data, const char* what) {
 }
 
 // Returns how many decoders accepted the input (the test checks that some do).
+// True when a relative path can only name something inside the destination folder: not
+// absolute and no empty, "." or ".." component. A name that merely contains dots, such as
+// "..notes" or "a..b", is an ordinary file name.
+inline bool stays_inside(const std::string& path) {
+    if (path.empty() || path.front() == '/') {
+        return false;
+    }
+    size_t start = 0;
+    while (start <= path.size()) {
+        const auto end = std::min(path.find('/', start), path.size());
+        const auto part = std::string_view(path).substr(start, end - start);
+        if (part.empty() || part == "." || part == "..") {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
 inline int fuzz_protocol_input(std::span<const uint8_t> data) {
     using core::ErrorCode;
     namespace proto = protocol;
@@ -74,9 +95,7 @@ inline int fuzz_protocol_input(std::span<const uint8_t> data) {
         if (transfer::validate_remote_manifest(manifest, transfer::ManifestLimits{}, checked) == ErrorCode::kOk) {
             uint64_t total = 0;
             for (const auto& f : checked.files) {
-                fuzz_require(!f.relative_path.empty() && f.relative_path.front() != '/' &&
-                                 f.relative_path.find("..") == std::string::npos,
-                             "accepted manifest paths stay inside the destination");
+                fuzz_require(stays_inside(f.relative_path), "accepted manifest paths stay inside the destination");
                 total += f.size_bytes;
             }
             fuzz_require(total == checked.total_size_bytes, "accepted manifest totals add up");
