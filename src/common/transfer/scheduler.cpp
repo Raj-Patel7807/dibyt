@@ -97,9 +97,10 @@ core::ErrorCode TaskScheduler::restore_session(const core::SessionId& session_id
         return err;
     }
 
+    const auto queued = static_cast<std::ptrdiff_t>(task_queue_.size());
     for (const auto& rec : records) {
         next_fence_generation_ = std::max(next_fence_generation_, rec.fence_generation + 1);
-        const bool known = std::any_of(task_queue_.begin(), task_queue_.end(),
+        const bool known = std::any_of(task_queue_.begin(), task_queue_.begin() + queued,
                                        [&](const ScheduledTask& t) { return t.id == rec.id; });
         if (known) {
             continue;

@@ -47,7 +47,7 @@ struct ScheduledTask {
 
 struct SchedulerConfig {
     uint32_t max_workers{32};
-    uint32_t max_queue_depth{10000};
+    uint32_t max_queue_depth{100000}; // one task per file: matches ManifestLimits::max_files
     uint64_t default_lease_ttl_sec{15};
 };
 

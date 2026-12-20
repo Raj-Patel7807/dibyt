@@ -29,7 +29,7 @@ struct ServerConfig {
     std::string bind_address{"127.0.0.1"}; // loopback unless explicitly overridden
     uint16_t port{9080};                   // 0 = pick a free port (tests)
     uint32_t max_connections{16};
-    std::chrono::milliseconds handshake_timeout{5000};
+    std::chrono::milliseconds handshake_timeout{5000}; // from accept to the complete handshake request
     std::chrono::milliseconds idle_timeout{30000};
     // Returns true for a valid access token. Required; the token is never logged.
     std::function<bool(std::string_view token)> authenticate;
@@ -63,6 +63,8 @@ private:
     struct Session {
         std::thread thread;
         socket_handle_t handle{kInvalidSocketHandle};
+        std::chrono::steady_clock::time_point handshake_deadline;
+        bool handshake_received{false};
         bool done{false};
     };
 
@@ -88,7 +90,7 @@ private:
     void run_session(uint64_t id, networking::TcpConnection conn);
     // On success, out_request_id is the handshake's id; later ids must exceed it.
     // out_scope: empty = every published collection; otherwise the only collection allowed.
-    [[nodiscard]] bool handshake(networking::TcpConnection& conn, std::string& out_session_id,
+    [[nodiscard]] bool handshake(uint64_t id, networking::TcpConnection& conn, std::string& out_session_id,
                                  uint32_t& out_request_id, std::string& out_scope);
     void serve(networking::TcpConnection& conn, const std::string& session_id,
                uint32_t last_request_id, const std::string& scope);
@@ -98,6 +100,7 @@ private:
     [[nodiscard]] core::ErrorCode open_source(const protocol::ChunkRequest& request, SourceFile& out,
                                               const std::string& scope);
     void reap_finished_sessions();
+    void close_late_handshakes();
 
     storage::Database& db_;
     ServerConfig config_;

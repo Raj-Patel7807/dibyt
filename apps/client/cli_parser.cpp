@@ -263,7 +263,8 @@ void print_help(std::string_view subcommand) {
                   << "init creates the agent home (default: DIBYT_HOME or ~/.dibyt) with a config file,\n"
                   << "a random access token (owner-only file) and the agent database. Nothing existing\n"
                   << "is overwritten. No cloud account is needed.\n\n"
-                  << "Settings: data_bind, data_port, api_port, api_origins (comma-separated).\n"
+                  << "Settings: data_bind, data_port, api_port, api_origins (comma-separated), cloud_url,\n"
+                  << "cloud_device_id, cloud_ca_file, source_token_file, advertise_endpoint.\n"
                   << "dibyt-server reads them at start; restart it after a change.\n";
         return;
     }

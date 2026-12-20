@@ -43,6 +43,9 @@ public:
     // means the file ended before its manifest size.
     [[nodiscard]] virtual core::ErrorCode read(std::string_view relative_path, uint64_t offset,
                                                std::span<uint8_t> out, size_t& out_read) = 0;
+    // True when the last read failed only because this worker got no connection while
+    // another worker has one (the server's connection limit): wait, then try again.
+    [[nodiscard]] virtual bool waiting_for_connection() const { return false; }
 };
 
 // Parallel, resumable transfer of a manifest into a destination folder.

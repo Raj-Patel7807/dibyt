@@ -1,6 +1,8 @@
 #include <cassert>
+#include <chrono>
 #include <iostream>
 #include <thread>
+#include <vector>
 #include "common/networking/tcp.hpp"
 
 // Test suite for RAII TCP transport and loopback frame exchange
@@ -63,6 +65,19 @@ int main() {
 
     client_thread.join();
     server.stop();
+
+    // 4. connect_to gives up after its timeout. Nothing accepts here, so once the listen
+    //    queue is full the system leaves further connection attempts unanswered.
+    dibyt::networking::TcpServer busy;
+    assert(busy.start("127.0.0.1", 0, 1) == dibyt::core::ErrorCode::kOk);
+    std::vector<dibyt::networking::TcpConnection> waiting(8);
+    for (auto& conn : waiting) {
+        const auto started = std::chrono::steady_clock::now();
+        (void)dibyt::networking::TcpConnection::connect_to("127.0.0.1", busy.bound_port(),
+                                                           std::chrono::milliseconds(300), conn);
+        assert(std::chrono::steady_clock::now() - started < std::chrono::seconds(2));
+    }
+    busy.stop();
 
     dibyt::networking::shutdown_network_subsystem();
 

@@ -94,20 +94,25 @@ private:
 
 class RemoteChunkSource final : public ChunkSource {
 public:
-    RemoteChunkSource(const RemoteEndpoint& endpoint, std::string manifest_id,
+    RemoteChunkSource(const RemoteEndpoint& endpoint, std::string manifest_id, std::atomic<uint32_t>& connected,
                       std::string& last_error, std::mutex& last_error_mutex)
-        : endpoint_(endpoint), manifest_id_(std::move(manifest_id)),
+        : endpoint_(endpoint), manifest_id_(std::move(manifest_id)), connected_(connected),
           last_error_(last_error), last_error_mutex_(last_error_mutex) {}
+    ~RemoteChunkSource() override { count_connection(false); }
 
     ErrorCode read(std::string_view relative_path, uint64_t offset, std::span<uint8_t> out,
                    size_t& out_read) override {
         out_read = 0;
         auto err = session_.is_open() ? ErrorCode::kOk : session_.open(endpoint_);
-        if (err == ErrorCode::kOk) {
+        const bool opened = err == ErrorCode::kOk;
+        count_connection(opened);
+        if (opened) {
             err = session_.read_chunk(manifest_id_, relative_path, offset,
                                       out.first(std::min<size_t>(out.size(), protocol::kMaxChunkBytes)),
                                       out_read);
+            count_connection(session_.is_open());
         }
+        waiting_ = !opened && connected_.load() > 0;
         if (err != ErrorCode::kOk && !session_.last_error_message().empty()) {
             std::lock_guard lock(last_error_mutex_);
             last_error_ = session_.last_error_message();
@@ -115,10 +120,22 @@ public:
         return err;
     }
 
+    bool waiting_for_connection() const override { return waiting_; }
+
 private:
+    void count_connection(bool connected) {
+        if (connected != counted_) {
+            connected ? ++connected_ : --connected_;
+            counted_ = connected;
+        }
+    }
+
     const RemoteEndpoint& endpoint_;
     std::string manifest_id_;
     RemoteSession session_;
+    std::atomic<uint32_t>& connected_; // open sessions of all workers of this transfer
+    bool counted_{false};
+    bool waiting_{false};
     std::string& last_error_;
     std::mutex& last_error_mutex_;
 };
@@ -156,9 +173,9 @@ ErrorCode discard_partials(storage::Database& db, const std::filesystem::path& d
 }
 
 // Walks the contract state machine to `transferring` from wherever a stopped,
-// failed or interrupted transfer was left (paused/failed -> queued -> connecting).
+// failed or interrupted transfer was left (verifying -> failed -> queued -> connecting).
 ErrorCode advance_to_transferring(storage::Database& db, const core::SessionId& id) {
-    for (int step = 0; step < 4; ++step) {
+    for (int step = 0; step < 5; ++step) {
         storage::TransferRecord rec;
         if (auto err = db.get_transfer(id, rec); err != ErrorCode::kOk) {
             return err;
@@ -167,6 +184,9 @@ ErrorCode advance_to_transferring(storage::Database& db, const core::SessionId& 
         switch (rec.state) {
             case TS::kTransferring:
                 return ErrorCode::kOk;
+            case TS::kVerifying: // the process stopped just before it marked the transfer complete
+                next = TS::kFailed;
+                break;
             case TS::kPaused:
             case TS::kFailed:
                 next = TS::kQueued;
@@ -274,9 +294,10 @@ ErrorCode TransferEngine::execute_remote_transfer(
     transfer.source = endpoint.host + ":" + std::to_string(endpoint.port);
     transfer.source_fingerprint = pinned.fingerprint;
     std::mutex error_mutex;
+    std::atomic<uint32_t> connected{0};
     return start(std::move(transfer), destination_root, out_manifest,
-                 [&pinned, &response, &error_mutex, this] {
-                     return std::make_unique<RemoteChunkSource>(pinned, response.manifest_id,
+                 [&pinned, &response, &connected, &error_mutex, this] {
+                     return std::make_unique<RemoteChunkSource>(pinned, response.manifest_id, connected,
                                                                 last_remote_error_, error_mutex);
                  });
 }
@@ -368,6 +389,7 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
     // 1. The source must still offer exactly the manifest this transfer started with.
     RemoteEndpoint endpoint;
     std::mutex error_mutex;
+    std::atomic<uint32_t> connected{0};
     SourceFactory make_source;
     const bool remote = !record.manifest_id.empty();
     if (remote) {
@@ -393,9 +415,9 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
         if (auto verr = validate_remote_manifest(response, ManifestLimits{}, out_manifest); verr != ErrorCode::kOk) {
             return verr;
         }
-        make_source = [&endpoint, &record, &error_mutex, this] {
-            return std::make_unique<RemoteChunkSource>(endpoint, record.manifest_id, last_remote_error_,
-                                                       error_mutex);
+        make_source = [&endpoint, &record, &connected, &error_mutex, this] {
+            return std::make_unique<RemoteChunkSource>(endpoint, record.manifest_id, connected,
+                                                       last_remote_error_, error_mutex);
         };
     } else {
         if (auto err = manifest::build_collection_manifest(record.source, "fetch_job", {}, out_manifest);
@@ -456,17 +478,17 @@ ErrorCode TransferEngine::resume_transfer(const core::SessionId& transfer_id,
         storage::TaskStatus status = task.status;
         if (task.status == storage::TaskStatus::kCompleted && !final_ok) {
             status = storage::TaskStatus::kUnassigned; // finished file was removed: fetch it again
-        } else if (task.status != storage::TaskStatus::kCompleted && final_ok &&
-                   !std::filesystem::exists(part_path(destination_root, task.id), ec)) {
-            // A crash right after the file was moved into place, before the task was
-            // marked complete: accept it only if its SHA-256 matches.
+        } else if (task.status != storage::TaskStatus::kCompleted) {
+            // A crash after the file was put in place, before the task was marked complete
+            // (its staged copy may still exist): accept it only if its SHA-256 matches.
             std::string sha;
-            if (manifest::compute_file_sha256(final_path, sha) == ErrorCode::kOk &&
+            if (final_ok && manifest::compute_file_sha256(final_path, sha) == ErrorCode::kOk &&
                 sha == expected_sha256_[task.relative_path]) {
                 status = storage::TaskStatus::kCompleted;
+                std::filesystem::remove(part_path(destination_root, task.id), ec);
+            } else if (task.status == storage::TaskStatus::kFailed) {
+                status = storage::TaskStatus::kUnassigned; // a resume retries failed files
             }
-        } else if (task.status == storage::TaskStatus::kFailed) {
-            status = storage::TaskStatus::kUnassigned; // a resume retries failed files
         }
         if (status != task.status) {
             const uint32_t retries = status == storage::TaskStatus::kUnassigned ? 0 : task.retry_count;
@@ -576,6 +598,7 @@ void TransferEngine::worker_loop(uint32_t worker_idx, const std::filesystem::pat
     std::unique_ptr<ChunkSource> source; // created on first task, so idle workers open nothing
     std::vector<uint8_t> buffer(std::max<uint32_t>(config_.chunk_size_bytes, 4096));
     ExponentialBackoff backoff;
+    uint32_t waits = 0;
 
     while (!state.abort.load() && !stop_requested()) {
         std::optional<scheduler::LeaseToken> lease;
@@ -602,6 +625,11 @@ void TransferEngine::worker_loop(uint32_t worker_idx, const std::filesystem::pat
         }
         if (state.abort.load()) {
             break; // another worker failed; its error is the one reported
+        }
+        if (source->waiting_for_connection() && classify_error(err) == ErrorClassification::kTransientRetryable) {
+            (void)scheduler_.release_lease(*lease); // not this file's fault: no retry is used up
+            std::this_thread::sleep_for(backoff.calculate_delay(++waits));
+            continue;
         }
 
         // Network drops and busy servers are retried with backoff (bounded by the

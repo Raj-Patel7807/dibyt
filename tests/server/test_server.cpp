@@ -433,6 +433,19 @@ int main() {
         expect_closed(raw, "client silent before TLS closed by handshake timeout");
         check(std::chrono::steady_clock::now() - t0 < 3000ms, "handshake timeout is prompt");
 
+        // The limit covers the whole handshake: one byte at a time does not extend it.
+        TcpConnection slow;
+        check(TcpConnection::connect_to("127.0.0.1", timed.port(), 2000ms, slow) == ErrorCode::kOk, "slow connect");
+        const std::vector<uint8_t> tls_record_start{0x16, 0x03, 0x01, 0x40, 0x00};
+        (void)slow.send_all(tls_record_start);
+        check(wait_until([&] { return timed.active_sessions() == 1; }), "slow session started");
+        const auto t2 = std::chrono::steady_clock::now();
+        while (timed.active_sessions() > 0 && std::chrono::steady_clock::now() - t2 < 3000ms) {
+            (void)slow.send_all(std::span(tls_record_start).last(1));
+            std::this_thread::sleep_for(50ms);
+        }
+        check(timed.active_sessions() == 0, "slow client closed by handshake timeout");
+
         TcpConnection idle = open_session(timed.port());
         const auto t1 = std::chrono::steady_clock::now();
         expect_closed(idle, "idle session closed");

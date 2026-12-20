@@ -223,7 +223,7 @@ int report_transfer(const dibyt::transfer::TransferEngine& engine, dibyt::core::
                   << "  \"files_transferred\": " << manifest.files.size() << ",\n"
                   << "  \"bytes_transferred\": " << manifest.total_size_bytes << ",\n"
                   << "  \"bytes_downloaded\": " << engine.bytes_transferred() << ",\n"
-                  << "  \"destination\": \"" << opts.dest_dir << "\"\n"
+                  << "  \"destination\": " << dibyt::json::quote(opts.dest_dir) << "\n"
                   << "}\n";
     } else if (outcome == TransferOutcome::kCompleted) {
         std::cout << "Transfer complete: " << manifest.files.size() << " files ("

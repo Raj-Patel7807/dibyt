@@ -379,6 +379,92 @@ void test_unwritable_destination(Fixture& f) {
     check(fs::is_regular_file(dest), "existing file untouched");
 }
 
+// 7. More workers than the server has free connections: the extra workers wait for the
+//    ones that are connected instead of using up the retries of their files.
+void test_more_workers_than_connections(Fixture& f) {
+    const fs::path src = f.work / "many";
+    for (int i = 0; i < 12; ++i) {
+        write_random_file(src / std::to_string(i), 6u << 20, static_cast<uint32_t>(100 + i));
+    }
+    const std::string collection = "col_01JLIMITEDSERVER00000000";
+    publish(f.server_db, src, collection);
+
+    dibyt::server::ServerConfig server_config;
+    server_config.port = 0;
+    server_config.max_connections = 1;
+    server_config.authenticate = [](std::string_view token) { return token == kToken; };
+    server_config.tls = dibyt::test::server_tls(f.work / "tls");
+    dibyt::server::DataPlaneServer limited(f.server_db, server_config);
+    check(limited.start() == ErrorCode::kOk, "limited server start");
+
+    const fs::path dest = f.work / "dest_limited";
+    storage::Database db;
+    check(db.open(f.work / "limited.db") == ErrorCode::kOk, "open receiver db");
+    transfer::EngineConfig config = small_chunks();
+    config.num_workers = 8;
+    config.checkpoint_interval_bytes = 65536; // slow enough to outlast every retry
+    transfer::TransferEngine engine(db, config);
+    dibyt::manifest::Manifest m;
+    check(engine.execute_remote_transfer(endpoint(limited.port()), collection, dest, m) == ErrorCode::kOk,
+          "transfer completes with fewer connections than workers");
+    std::vector<storage::TaskRecord> tasks;
+    check(db.list_session_tasks(engine.last_transfer_id(), tasks) == ErrorCode::kOk, "list tasks");
+    for (const auto& t : tasks) {
+        check(t.retry_count <= 1, "waiting for a free connection is not a failed attempt");
+    }
+    limited.stop();
+}
+
+// 8. The process died between two steps of finishing a transfer.
+void test_crash_while_finishing(Fixture& f) {
+    const fs::path dest = f.work / "dest_finishing";
+    storage::Database db;
+    check(db.open(f.work / "finishing.db") == ErrorCode::kOk, "open receiver db");
+    transfer::TransferEngine engine(db, small_chunks());
+    dibyt::manifest::Manifest m;
+    auto watcher = when_progress(engine, 2u << 20, [&] { engine.request_pause(); });
+    check(engine.execute_remote_transfer(endpoint(f.port), f.collection, dest, m) == ErrorCode::kOk, "paused run");
+    watcher.join();
+    const auto id = engine.last_transfer_id();
+
+    // One file was linked into place, but its staged copy was not deleted yet and its
+    // task was not marked complete.
+    std::vector<storage::TaskRecord> tasks;
+    check(db.list_session_tasks(id, tasks) == ErrorCode::kOk, "list tasks");
+    for (const auto& t : tasks) {
+        if (t.relative_path == "small/one.bin") {
+            fs::create_directories(dest / "small");
+            fs::remove(dest / "small" / "one.bin");
+            fs::copy_file(f.src / "small" / "one.bin", staging(dest) / ("task_" + t.id.value() + ".part"),
+                          fs::copy_options::overwrite_existing);
+            fs::create_hard_link(staging(dest) / ("task_" + t.id.value() + ".part"), dest / "small" / "one.bin");
+            check(db.set_task_status(t.id, storage::TaskStatus::kLeased, 0) == ErrorCode::kOk, "task left leased");
+        }
+    }
+    transfer::TransferEngine resumer(db, small_chunks());
+    check(resumer.resume_transfer(id, dest, kToken, m) == ErrorCode::kOk, "resume after a crash while publishing");
+    check(sha256_of(dest / "small" / "one.bin") == sha256_of(f.src / "small" / "one.bin"), "published file kept");
+    check(count_parts(dest) == 0, "leftover staged copy removed");
+
+    // Every file was in place, but the record still said `verifying`.
+    storage::TransferRecord rec;
+    check(db.get_transfer(id, rec) == ErrorCode::kOk, "read transfer");
+    rec.id = dibyt::core::SessionId("trf_01JVERIFYINGCRASH000000000");
+    rec.state = TransferState::kVerifying;
+    check(db.insert_transfer(rec) == ErrorCode::kOk, "insert interrupted transfer");
+    for (auto t : tasks) {
+        t.id = dibyt::core::TaskId(rec.id.value() + t.relative_path.substr(t.relative_path.rfind('/') + 1));
+        t.session_id = rec.id;
+        t.status = storage::TaskStatus::kCompleted;
+        t.durable_offset = t.total_size;
+        check(db.insert_task(t) == ErrorCode::kOk, "insert finished task");
+    }
+    transfer::TransferEngine finisher(db, small_chunks());
+    check(finisher.resume_transfer(rec.id, dest, kToken, m) == ErrorCode::kOk, "resume after a crash while verifying");
+    check(state_of(db, rec.id) == TransferState::kCompleted, "interrupted transfer completed");
+    check(finisher.bytes_transferred() == 0, "nothing downloaded again");
+}
+
 } // namespace
 
 int main() {
@@ -401,6 +487,8 @@ int main() {
     test_cancel_while_running(f);
     test_resume_while_locked(f);
     test_unwritable_destination(f);
+    test_more_workers_than_connections(f);
+    test_crash_while_finishing(f);
     test_server_restart(f); // last: it restarts the server
 
     f.server->stop();

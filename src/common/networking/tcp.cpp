@@ -6,12 +6,75 @@
 #if defined(_MSC_VER)
     #pragma comment(lib, "ws2_32.lib")
 #elif !defined(_WIN32)
+    #include <fcntl.h>
     #include <netdb.h>
     #include <poll.h>
     #include <errno.h>
 #endif
 
 namespace dibyt::networking {
+
+namespace {
+
+bool set_blocking(socket_handle_t fd, bool blocking) noexcept {
+#if defined(_WIN32)
+    u_long non_blocking = blocking ? 0 : 1;
+    return ioctlsocket(fd, static_cast<long>(FIONBIO), &non_blocking) == 0;
+#else
+    const int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
+#endif
+}
+
+// A blocking connect() ignores socket timeouts and can take minutes when packets are
+// dropped, so connect without blocking and wait for the result here.
+bool connect_within(socket_handle_t fd, const addrinfo& address, std::chrono::milliseconds timeout) noexcept {
+    if (!set_blocking(fd, false)) {
+        return false;
+    }
+    if (connect(fd, address.ai_addr, static_cast<socklen_t>(address.ai_addrlen)) != 0) {
+#if defined(_WIN32)
+        if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            return false;
+        }
+        fd_set writable;
+        fd_set failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        FD_SET(fd, &writable);
+        FD_SET(fd, &failed);
+        timeval wait{};
+        wait.tv_sec = static_cast<long>(timeout.count() / 1000);
+        wait.tv_usec = static_cast<long>((timeout.count() % 1000) * 1000);
+        if (select(0, nullptr, &writable, &failed, &wait) <= 0 || !FD_ISSET(fd, &writable)) {
+            return false;
+        }
+#else
+        if (errno != EINPROGRESS) {
+            return false;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        pollfd waiting{fd, POLLOUT, 0};
+        int ready = -1;
+        do {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            ready = poll(&waiting, 1, left.count() > 0 ? static_cast<int>(left.count()) : 0);
+        } while (ready < 0 && errno == EINTR);
+        if (ready <= 0) {
+            return false;
+        }
+#endif
+        int error = 0;
+        socklen_t length = sizeof(error);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0 || error != 0) {
+            return false;
+        }
+    }
+    return set_blocking(fd, true);
+}
+
+} // namespace
 
 bool init_network_subsystem() noexcept {
 #if defined(_WIN32)
@@ -255,8 +318,7 @@ core::ErrorCode TcpConnection::connect_to(
     SocketHandle sock;
     for (const addrinfo* ai = found; ai != nullptr; ai = ai->ai_next) {
         SocketHandle candidate(socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol));
-        if (candidate.is_valid() &&
-            connect(candidate.get(), ai->ai_addr, static_cast<socklen_t>(ai->ai_addrlen)) == 0) {
+        if (candidate.is_valid() && connect_within(candidate.get(), *ai, timeout)) {
             sock = std::move(candidate);
             break;
         }

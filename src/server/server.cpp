@@ -133,9 +133,22 @@ void DataPlaneServer::reap_finished_sessions() {
     }
 }
 
+// Socket timeouts apply to each read, so a peer that sends a byte now and then would
+// keep its connection slot without ever signing in.
+void DataPlaneServer::close_late_handshakes() {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard lock(mutex_);
+    for (const auto& [id, session] : sessions_) {
+        if (!session.done && !session.handshake_received && now > session.handshake_deadline) {
+            networking::shutdown_socket(session.handle); // unblocks the session's recv()
+        }
+    }
+}
+
 void DataPlaneServer::accept_loop() {
     while (!stopping_) {
         reap_finished_sessions();
+        close_late_handshakes();
 
         networking::TcpConnection conn;
         if (listener_.accept_connection(std::chrono::milliseconds(100), conn) != ErrorCode::kOk) {
@@ -157,6 +170,7 @@ void DataPlaneServer::accept_loop() {
         const uint64_t id = next_session_++;
         Session& session = sessions_[id];
         session.handle = conn.native_handle();
+        session.handshake_deadline = std::chrono::steady_clock::now() + config_.handshake_timeout;
         session.thread = std::thread(&DataPlaneServer::run_session, this, id, std::move(conn));
     }
 }
@@ -165,7 +179,7 @@ void DataPlaneServer::run_session(uint64_t id, networking::TcpConnection conn) {
     std::string session_id;
     std::string scope;
     uint32_t handshake_request_id = 0;
-    if (handshake(conn, session_id, handshake_request_id, scope)) {
+    if (handshake(id, conn, session_id, handshake_request_id, scope)) {
         serve(conn, session_id, handshake_request_id, scope);
         log(LogLevel::kInfo, "session.closed", "", session_id);
     }
@@ -181,7 +195,7 @@ void DataPlaneServer::run_session(uint64_t id, networking::TcpConnection conn) {
     conn.close();
 }
 
-bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& out_session_id,
+bool DataPlaneServer::handshake(uint64_t id, networking::TcpConnection& conn, std::string& out_session_id,
                                 uint32_t& out_request_id, std::string& out_scope) {
     networking::SocketConfig socket_config;
     socket_config.timeout = config_.handshake_timeout;
@@ -199,6 +213,12 @@ bool DataPlaneServer::handshake(networking::TcpConnection& conn, std::string& ou
         }
         log(LogLevel::kWarn, "handshake.failed", core::error_code_to_string(err));
         return false;
+    }
+    {
+        std::lock_guard lock(mutex_);
+        if (auto it = sessions_.find(id); it != sessions_.end()) {
+            it->second.handshake_received = true; // checking a grant below may take longer
+        }
     }
     const uint32_t request_id = frame.header.request_id;
     if (frame.header.msg_type != MessageType::kHandshakeReq) {

@@ -2,6 +2,7 @@
 #include <iostream>
 #include <vector>
 #include <thread>
+#include "common/transfer/remote.hpp"
 #include "common/transfer/scheduler.hpp"
 
 // Test suite for dynamic task scheduler, lease fencing, and worker pool fairness
@@ -129,6 +130,24 @@ int main() {
         assert(scheduler.complete_task(*lease) == dibyt::core::ErrorCode::kTaskLeaseExpired);
     }
     assert(scheduler.completed_count() == 1);
+
+    // A collection as large as the manifest limit allows can be queued (default settings).
+    {
+        dibyt::storage::TransferRecord transfer;
+        transfer.id = dibyt::core::SessionId("sess_large");
+        transfer.destination = "unused";
+        assert(db.insert_transfer(transfer) == dibyt::core::ErrorCode::kOk);
+        std::vector<dibyt::storage::TaskRecord> many(dibyt::transfer::ManifestLimits{}.max_files);
+        for (size_t i = 0; i < many.size(); ++i) {
+            many[i].id = dibyt::core::TaskId("many_" + std::to_string(i));
+            many[i].relative_path = std::to_string(i);
+        }
+        dibyt::scheduler::TaskScheduler large(db);
+        assert(large.enqueue_session_tasks(transfer.id, many) == dibyt::core::ErrorCode::kOk);
+        dibyt::scheduler::TaskScheduler restored(db);
+        assert(restored.restore_session(transfer.id) == dibyt::core::ErrorCode::kOk);
+        assert(restored.pending_count() == many.size());
+    }
 
     db.close();
     std::filesystem::remove(temp_db);
