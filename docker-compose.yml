@@ -48,7 +48,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.cloud
-    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-cloud:${DIBYT_TAG:-local}
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/raj-patel7807}/dibyt-cloud:${DIBYT_TAG:-local}
     environment:
       DATABASE_URL: postgres://dibyt@db:5432/dibyt
       DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
@@ -77,7 +77,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.dashboard
-    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-web:${DIBYT_TAG:-local}
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/raj-patel7807}/dibyt-web:${DIBYT_TAG:-local}
     ports:
       - "127.0.0.1:${DIBYT_WEB_PORT:-8080}:8080"
     depends_on:

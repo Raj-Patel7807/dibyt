@@ -16,7 +16,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: ${DIBYT_IMAGE_REPO:-ghcr.io/rajpatel}/dibyt-server:${DIBYT_TAG:-local}
+    image: ${DIBYT_IMAGE_REPO:-ghcr.io/raj-patel7807}/dibyt-server:${DIBYT_TAG:-local}
     container_name: dibyt-server
     restart: unless-stopped
     ports:

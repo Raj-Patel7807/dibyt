@@ -66,7 +66,7 @@ Maintainer: Dibyt maintainers
 Depends: libc6 (>= 2.35), libssl3 (>= 3.0.2), libstdc++6 (>= 12), libgcc-s1
 Section: net
 Priority: optional
-Homepage: https://github.com/rajpatel/dibyt
+Homepage: https://github.com/Raj-Patel7807/dibyt
 Description: Local-first file distribution agent
  dibyt publishes folders and downloads them with resume and SHA-256 checks.
  dibyt-server serves published folders over DFP/1 inside TLS 1.3.
