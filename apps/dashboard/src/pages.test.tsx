@@ -55,6 +55,30 @@ describe('sign in and protected routes', () => {
   });
 });
 
+describe('product page', () => {
+  it('shows visitors the product page at / with a way to sign in, and signs up from it', async () => {
+    await renderApp('/', { signedIn: false });
+    expect(screen.getByRole('heading', { level: 1, name: 'Move data. Recover by design.' })).toBeTruthy();
+    expect(screen.getByText('A simulation in your browser. No data is moved.')).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole('link', { name: 'Create an account' }));
+    expect(await screen.findByRole('heading', { name: 'Create account' })).toBeTruthy();
+  });
+
+  it('the simulation keeps its blocks while the connection is cut', async () => {
+    await renderApp('/', { signedIn: false });
+    const user = userEvent.setup();
+    const percent = () => screen.getByText(/^\d+%$/).textContent;
+    await waitFor(() => expect(percent()).not.toBe('0%'));
+    await user.click(screen.getByRole('button', { name: 'Cut the connection' }));
+    const stopped = percent();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(percent()).toBe(stopped);
+    expect(screen.getByText('Connection lost, nothing thrown away')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(percent()).not.toBe(stopped));
+  });
+});
+
 describe('overview and devices', () => {
   it('shows counts and online state taken from the API', async () => {
     cloud.devices[1] = device({ id: 'dev_01RECEIVER00000000000000000', name: 'laptop', online: false, last_seen_at: null });
@@ -72,7 +96,7 @@ describe('overview and devices', () => {
     const rows = await screen.findAllByRole('row');
     await user.click(within(rows[1]).getByRole('button', { name: 'Revoke' }));
     const dialog = screen.getByRole('dialog', { name: 'Revoke build-server?' });
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Go back' }));
     expect(cloud.requests.some((r) => r.path.endsWith('/revoke'))).toBe(false);
 
     await user.click(within(rows[1]).getByRole('button', { name: 'Revoke' }));
@@ -141,6 +165,7 @@ describe('transfer controls', () => {
     cloud.transfers[0].state = 'transferring';
     expect(await screen.findByText('Confirmed by the agent', {}, { timeout: 5000 })).toBeTruthy();
     expect(screen.queryByText('not confirmed yet')).toBeNull();
+    expect(screen.getByText('Resume sent. Confirmed by the agent.')).toBeTruthy();
   });
 
   it('shows no controls for a finished transfer and explains a refused command', async () => {
@@ -163,6 +188,23 @@ describe('transfer controls', () => {
     expect(screen.getByText('the transfer already finished')).toBeTruthy();
   });
 
+  it('names the publisher of a transfer whose agent did not report a source device', async () => {
+    cloud.transfers.push(
+      transfer({ source_device_id: null }),
+      transfer({ id: 'trf_01FOREIGN000000000000000000', collection_id: 'col_01SOMEONEELSE0000000000000', source_device_id: null }),
+    );
+    await renderApp('/transfers');
+    const own = (await screen.findByRole('link', { name: 'dataset' })).closest('tr') as HTMLElement;
+    expect(within(own).getByText('build-server')).toBeTruthy();
+    expect(await screen.findByText('Another account')).toBeTruthy();
+  });
+
+  it('counts stored blocks of unfinished files as progress', async () => {
+    cloud.transfers.push(transfer({ bytes_verified: 0, bytes_durable: 600, files_verified: 0 }));
+    await renderApp('/transfers/trf_01DOWNLOAD00000000000000000');
+    expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('60');
+  });
+
   it('splits incoming and outgoing transfers by my devices', async () => {
     cloud.devices = [device({ id: 'dev_01RECEIVER00000000000000000', name: 'laptop' })];
     cloud.transfers.push(
@@ -179,6 +221,15 @@ describe('transfer controls', () => {
 });
 
 describe('collections and shares', () => {
+  it('prepares the publish command for a folder, quoted for the shell', async () => {
+    await renderApp('/collections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Publish a folder' }));
+    await user.type(screen.getByLabelText('Folder on the device'), "/srv/mum's photos");
+    await user.type(screen.getByLabelText('Collection name'), 'photos');
+    expect(screen.getByText(`dibyt publish --path '/srv/mum'\\''s photos' --name photos`)).toBeTruthy();
+  });
+
   it('creates a share link shown once with the token in the fragment, then revokes it', async () => {
     await renderApp('/collections/col_01DATASET00000000000000000');
     const user = userEvent.setup();

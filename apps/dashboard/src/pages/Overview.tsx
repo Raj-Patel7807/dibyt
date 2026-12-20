@@ -1,31 +1,26 @@
 import { Link } from 'react-router';
-import type { Page } from '../contracts';
+import type { Collection, Device, Share, Transfer } from '../api';
 import { useApi } from '../auth';
-import { Badge, Loaded, PageTitle, Presence, Progress } from '../components';
-import { formatBytes, percent, relativeTime } from '../format';
+import { ProgressText, TransferBlocks } from '../blocks';
+import { Badge, Loaded, PageTitle, Presence } from '../components';
+import { formatBytes, relativeTime } from '../format';
 import { useLoad } from '../hooks';
+import { Icon } from '../icons';
 import { TRANSFER_TONE, shareStatus, useNames } from '../lookups';
 
 const ACTIVE = new Set(['queued', 'connecting', 'transferring', 'verifying', 'paused']);
 
-/** A count from the first page of a list; "50+" when the cloud has more. */
-function count<T>(page: Page<T>, keep: (item: T) => boolean = () => true): string {
-  const n = page.items.filter(keep).length;
-  return page.next_cursor ? `${n}+` : String(n);
-}
-
 export function Overview() {
   const api = useApi();
-  const names = useNames();
   const data = useLoad(
     async () => {
       const [devices, collections, shares, transfers] = await Promise.all([
-        api.devices(),
-        api.collections(),
-        api.shares(),
+        api.allDevices(),
+        api.allCollections(),
+        api.allShares(),
         api.transfers(),
       ]);
-      return { devices, collections, shares, transfers };
+      return { devices, collections, shares, transfers: transfers.items, moreTransfers: transfers.next_cursor !== null };
     },
     [api],
     10_000,
@@ -35,78 +30,143 @@ export function Overview() {
     <>
       <PageTitle title="Overview" />
       <Loaded load={data} isEmpty={() => false}>
-        {({ devices, collections, shares, transfers }) => (
-          <>
-            <section aria-label="Summary" className="stats">
-              <Stat label="Devices online" value={`${count(devices, (d) => d.online)} of ${count(devices, (d) => !d.revoked_at)}`} to="/devices" />
-              <Stat label="Published collections" value={count(collections, (c) => c.published)} to="/collections" />
-              <Stat label="Active share links" value={count(shares, (s) => shareStatus(s).active)} to="/shares" />
-              <Stat label="Transfers in progress" value={count(transfers, (t) => ACTIVE.has(t.state))} to="/transfers" />
-            </section>
-
-            {devices.items.length === 0 && (
-              <section className="card">
-                <h2>Get started</h2>
-                <ol>
-                  <li>
-                    Add a device on the <Link to="/devices">Devices</Link> page and link the agent with{' '}
-                    <code>dibyt cloud link</code>.
-                  </li>
-                  <li>
-                    Publish files on that machine with <code>dibyt publish</code>. Publishing only happens there.
-                  </li>
-                  <li>Create a share link for the collection and send it to the receiver.</li>
-                </ol>
+        {({ devices, collections, shares, transfers, moreTransfers }) => {
+          const linked = devices.filter((d) => !d.revoked_at);
+          const active = transfers.filter((t) => ACTIVE.has(t.state)).length;
+          return (
+            <>
+              <section aria-label="Summary" className="figures">
+                <Figure label="Devices online" value={`${linked.filter((d) => d.online).length} of ${linked.length}`} to="/devices" />
+                <Figure label="Published collections" value={String(collections.filter((c) => c.published).length)} to="/collections" />
+                <Figure label="Active share links" value={String(shares.filter((s) => shareStatus(s).active).length)} to="/shares" />
+                <Figure label="Transfers in progress" value={`${active}${moreTransfers && active > 0 ? '+' : ''}`} to="/transfers" />
               </section>
-            )}
-
-            <section className="card">
-              <h2>Recent transfers</h2>
-              {transfers.items.length === 0 ? (
-                <p className="muted">No transfers yet.</p>
-              ) : (
-                <ul className="rows">
-                  {transfers.items.slice(0, 5).map((t) => (
-                    <li key={t.id}>
-                      <Link to={`/transfers/${t.id}`}>{names.collectionName(t.collection_id)}</Link>
-                      <Badge tone={TRANSFER_TONE[t.state]}>{t.state}</Badge>
-                      <Progress value={percent(t.bytes_verified, t.bytes_total)} label="Verified bytes" />
-                      <span className="small muted">
-                        {formatBytes(t.bytes_verified)} of {formatBytes(t.bytes_total)} · {relativeTime(t.updated_at)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="card">
-              <h2>Devices</h2>
-              {devices.items.length === 0 ? (
-                <p className="muted">No devices yet.</p>
-              ) : (
-                <ul className="rows">
-                  {devices.items.slice(0, 5).map((d) => (
-                    <li key={d.id}>
-                      <span>{d.name}</span>
-                      <Presence online={d.online} lastSeen={d.last_seen_at} revoked={d.revoked_at !== null} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </>
-        )}
+              <Setup devices={linked} collections={collections} shares={shares} />
+              <div className="columns">
+                <RecentTransfers transfers={transfers} />
+                <section className="panel" aria-labelledby="devices">
+                  <div className="panel-head">
+                    <h2 id="devices">Devices</h2>
+                    <Link to="/devices">All devices</Link>
+                  </div>
+                  {linked.length === 0 ? (
+                    <p className="muted pad">No devices yet.</p>
+                  ) : (
+                    <ul className="rows">
+                      {linked.slice(0, 6).map((d) => (
+                        <li key={d.id}>
+                          <span className="grow">{d.name}</span>
+                          <Presence online={d.online} lastSeen={d.last_seen_at} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              </div>
+            </>
+          );
+        }}
       </Loaded>
     </>
   );
 }
 
-function Stat({ label, value, to }: { label: string; value: string; to: string }) {
+function Figure({ label, value, to }: { label: string; value: string; to: string }) {
   return (
-    <Link to={to} className="stat card">
-      <span className="small muted">{label}</span>
+    <Link to={to}>
+      <span>{label}</span>
       <strong>{value}</strong>
     </Link>
+  );
+}
+
+function RecentTransfers({ transfers }: { transfers: Transfer[] }) {
+  const names = useNames();
+  return (
+    <section className="panel" aria-labelledby="recent">
+      <div className="panel-head">
+        <h2 id="recent">Recent transfers</h2>
+        <Link to="/transfers">All transfers</Link>
+      </div>
+      {transfers.length === 0 ? (
+        <p className="muted pad">None yet. A transfer appears here when a linked device downloads a collection.</p>
+      ) : (
+        <ul className="rows">
+          {transfers.slice(0, 6).map((t) => (
+            <li key={t.id} className="transfer-row">
+              <Link to={`/transfers/${t.id}`} className="grow strong">
+                {names.collectionName(t.collection_id)}
+              </Link>
+              <Badge tone={TRANSFER_TONE[t.state]}>{t.state}</Badge>
+              <TransferBlocks transfer={t} cells={32} label={`Progress of ${names.collectionName(t.collection_id)}`} />
+              <span className="small muted">
+                {ACTIVE.has(t.state) ? <ProgressText transfer={t} /> : `${formatBytes(t.bytes_total)}, ${relativeTime(t.updated_at)}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** First-run steps, ticked from the account's real data. Hidden once all are done. */
+function Setup({ devices, collections, shares }: { devices: Device[]; collections: Collection[]; shares: Share[] }) {
+  const steps = [
+    {
+      done: devices.length > 0,
+      title: 'Add a device',
+      help: (
+        <>
+          <Link to="/devices">Add the machine</Link> that holds the files. You get a credential for its agent.
+        </>
+      ),
+    },
+    {
+      done: devices.some((d) => d.last_seen_at),
+      title: 'Link its agent',
+      help: (
+        <>
+          Run <code>dibyt cloud link</code> on that machine, then restart <code>dibyt-server</code>.
+        </>
+      ),
+    },
+    {
+      done: collections.length > 0,
+      title: 'Publish a folder',
+      help: (
+        <>
+          Run <code>dibyt publish</code> there. The <Link to="/collections">Collections</Link> page prepares the command.
+        </>
+      ),
+    },
+    {
+      done: shares.length > 0,
+      title: 'Create a share link',
+      help: <>Open the collection, create a link and send it to the receiver.</>,
+    },
+  ];
+  if (steps.every((s) => s.done)) return null;
+  const next = steps.findIndex((s) => !s.done);
+  return (
+    <section className="panel setup" aria-labelledby="setup">
+      <div className="panel-head">
+        <h2 id="setup">Set up your first share</h2>
+        <span className="small muted">
+          {steps.filter((s) => s.done).length} of {steps.length} done
+        </span>
+      </div>
+      <ol>
+        {steps.map((s, i) => (
+          <li key={s.title} className={s.done ? 'done' : i === next ? 'next' : undefined}>
+            <span className="step-mark">{s.done ? <Icon name="check" size={16} /> : i + 1}</span>
+            <div>
+              <strong>{s.title}</strong>
+              {s.done ? <span className="sr-only"> (done)</span> : <p>{s.help}</p>}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

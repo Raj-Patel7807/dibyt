@@ -1,33 +1,49 @@
 import type { Collection, Device, Share, Transfer } from './api';
 import { useApi } from './auth';
 import { useLoad } from './hooks';
-import { shortId } from './format';
+import { percent, shortId } from './format';
 import type { Tone } from './components';
 
 /** Device and collection names for tables, from the account's own lists. */
 export function useNames() {
   const api = useApi();
-  const devices = useLoad(() => api.devices(), [api], 30_000);
-  const collections = useLoad(() => api.collections(), [api], 30_000);
-  const deviceById = new Map((devices.data?.items ?? []).map((d) => [d.id, d]));
-  const collectionById = new Map((collections.data?.items ?? []).map((c) => [c.id, c]));
+  const devices = useLoad(() => api.allDevices(), [api], 30_000);
+  const collections = useLoad(() => api.allCollections(), [api], 30_000);
+  const deviceById = new Map((devices.data ?? []).map((d) => [d.id, d]));
+  const collectionById = new Map((collections.data ?? []).map((c) => [c.id, c]));
+  const ready = collections.data !== null;
   return {
-    devices: devices.data?.items ?? [],
-    device: (id: string): Device | undefined => deviceById.get(id),
+    devices: devices.data ?? [],
+    device: (id: string | null): Device | undefined => (id ? deviceById.get(id) : undefined),
     deviceName: (id: string) => deviceById.get(id)?.name ?? shortId(id),
-    collection: (id: string): Collection | undefined => collectionById.get(id),
-    collectionName: (id: string) => collectionById.get(id)?.name ?? shortId(id),
+    collectionName: (id: string) => collectionById.get(id)?.name ?? (ready ? `Shared with you (${shortId(id)})` : shortId(id)),
+    /** The sending device. Agents do not report it, but it is the publisher of the collection. */
+    sourceId: (t: Transfer): string | null =>
+      t.source_device_id ?? collectionById.get(t.collection_id)?.publisher_device_id ?? null,
+    sourceName: (t: Transfer): string => {
+      const collection = collectionById.get(t.collection_id);
+      const id = t.source_device_id ?? collection?.publisher_device_id;
+      if (!id) return ready ? 'Another account' : '…';
+      return deviceById.get(id)?.name ?? collection?.source.device_name ?? shortId(id);
+    },
   };
 }
 
 export type Direction = 'incoming' | 'outgoing' | 'local';
 
 /** Incoming: one of my devices receives it. Outgoing: one of my devices sends it. */
-export function direction(t: Transfer, myDevices: Set<string>): Direction {
-  const receive = myDevices.has(t.destination_device_id);
-  const send = myDevices.has(t.source_device_id);
+export function direction(destination: string, source: string | null, myDevices: Set<string>): Direction {
+  const receive = myDevices.has(destination);
+  const send = source !== null && myDevices.has(source);
   if (receive && send) return 'local';
   return receive ? 'incoming' : 'outgoing';
+}
+
+/** Bytes safely on the receiving disk, and the share of the total they are. */
+export function progress(t: Transfer): { stored: number; percent: number } {
+  if (t.state === 'completed') return { stored: t.bytes_total, percent: 100 };
+  const stored = Math.max(t.bytes_verified, t.bytes_durable ?? 0);
+  return { stored, percent: percent(stored, t.bytes_total) };
 }
 
 export function shareStatus(s: Share, now = Date.now()): { label: string; tone: Tone; active: boolean } {

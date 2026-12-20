@@ -1,8 +1,76 @@
-body { font-family: system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1c1e21; }
-main { max-width: 42rem; margin: 3rem auto; padding: 2rem; background: #fff; border-radius: 8px; }
-h1 { margin-top: 0; word-break: break-word; }
-pre { background: #1c1e21; color: #f6f7f9; padding: 1rem; border-radius: 6px; overflow-x: auto; }
-button { padding: 0.5rem 1rem; cursor: pointer; }
-.error { color: #b00020; font-weight: 600; }
-.note { color: #555; font-size: 0.9rem; }
-.offline { color: #b06000; }
+/* The share page. Colours and type match the dashboard (apps/dashboard/src/styles.css); the
+   font comes from the dashboard build and falls back to the system font without it. */
+@font-face {
+  font-family: 'Archivo';
+  src: url('/assets/archivo-5.3.1.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --ground: #f1f5f4;
+  --surface: #ffffff;
+  --line: #d3dcda;
+  --ink: #0f211f;
+  --ink-2: #4c5f5c;
+  --brand: #0b6a61;
+  --brand-hover: #07524b;
+  --on-brand: #ffffff;
+  --warn: #7a4c00;
+  --warn-soft: #fbedd0;
+  --bad: #a32f26;
+  --bad-soft: #f9e2df;
+  font-family: 'Archivo', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0d1a1a;
+    --surface: #132423;
+    --line: #263d3b;
+    --ink: #e4eeec;
+    --ink-2: #9fb4b0;
+    --brand: #64cbbb;
+    --brand-hover: #86dccf;
+    --on-brand: #06201e;
+    --warn: #efc374;
+    --warn-soft: #372a11;
+    --bad: #ff9f95;
+    --bad-soft: #3c1f1c;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); }
+header {
+  display: flex; align-items: center; gap: 0.6rem; padding: 1.1rem clamp(1rem, 4vw, 2.5rem);
+  background: #0a2b2c; color: #e2efec; font-size: 1.3rem; font-weight: 680; font-stretch: 118%; letter-spacing: -0.02em;
+}
+main { max-width: 44rem; margin: clamp(1rem, 6vh, 3.5rem) auto; padding: 0 1rem; }
+#intro { margin: 0 0 0.25rem; color: var(--ink-2); }
+h1 { margin: 0 0 1.25rem; font-size: clamp(1.7rem, 5vw, 2.4rem); line-height: 1.1; font-weight: 650; font-stretch: 116%; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+h2 { margin: 0 0 0.75rem; font-size: 1.1rem; font-weight: 620; font-stretch: 112%; }
+section { margin-bottom: 1.25rem; padding: 1.25rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+section p { margin: 0 0 0.75rem; }
+section p:last-child { margin-bottom: 0; }
+#details p { margin-bottom: 0.35rem; }
+p:empty { display: none; }
+#summary { font-weight: 600; }
+a { color: var(--brand); text-underline-offset: 0.18em; }
+code, pre { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 0.92em; }
+pre { margin: 0 0 0.85rem; padding: 0.9rem 1rem; background: #0a2b2c; color: #e2efec; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+button {
+  min-height: 2.6rem; padding: 0.45rem 1.1rem; font: inherit; font-weight: 560; cursor: pointer;
+  background: var(--brand); color: var(--on-brand); border: 1px solid var(--brand); border-radius: 4px;
+}
+button:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+#copied { margin-left: 0.6rem; color: var(--ink-2); }
+.muted { color: var(--ink-2); }
+.notice { padding: 0.75rem 1rem; border-radius: 4px; }
+.bad { background: var(--bad-soft); color: var(--bad); }
+.offline { padding: 0.6rem 0.8rem; border-radius: 4px; background: var(--warn-soft); color: var(--warn); }

@@ -56,6 +56,7 @@ export function transfer(over: Partial<Transfer> = {}): Transfer {
     state: 'transferring',
     bytes_total: 1000,
     bytes_verified: 250,
+    bytes_durable: 400,
     files_total: 4,
     files_verified: 1,
     created_at: NOW,

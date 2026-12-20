@@ -4,32 +4,47 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0a2b2c">
   <title>Shared with you - Dibyt</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/share.css">
   <script src="/share.js" defer></script>
 </head>
 <body>
+  <header>
+    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <path fill="#72d3c3" d="M4 4h7v7H4zM4 12.5h7v7H4zM4 21h7v7H4zM12.5 4h7v7h-7zM12.5 21h7v7h-7z"/>
+      <path fill="#e9b04a" d="M21 12.5h7v7h-7z"/>
+    </svg>
+    Dibyt
+  </header>
   <main>
-    <h1 id="name">Loading...</h1>
-    <p id="error" class="error" hidden></p>
+    <p id="intro">Shared with you</p>
+    <h1 id="name">Loading…</h1>
+    <p id="error" class="notice bad" role="alert" hidden></p>
     <section id="details" hidden>
       <p id="summary"></p>
       <p id="source"></p>
-      <p id="limits"></p>
+      <p id="limits" class="muted"></p>
     </section>
     <section id="download" hidden>
       <h2>Download with the Dibyt agent</h2>
-      <p id="agent"></p>
+      <p id="agent" role="status"></p>
       <p>Run this in a terminal, in the folder where you want the files:</p>
-      <pre><code id="command"></code></pre>
-      <button id="copy" type="button">Copy command</button>
-      <p class="note">Dibyt downloads directly from the publisher's computer, checks every file with
-        SHA-256 and can resume after a break. Add <code>--files a.txt,dir/b.bin</code> to download only some files.</p>
+      <pre tabindex="0"><code id="command"></code></pre>
+      <p>
+        <button id="copy" type="button">Copy command</button>
+        <span id="copied" role="status"></span>
+      </p>
+      <p class="muted">The files come directly from the publisher's computer. Every file is checked with SHA-256, and an
+        interrupted download can continue with <code>dibyt resume</code>. To get only some files, add
+        <code>--files a.txt,dir/b.bin</code>.</p>
     </section>
     <section id="install" hidden>
       <h2>No Dibyt agent found on this computer</h2>
-      <p>Install Dibyt, run <code>dibyt init</code> once, then run the command above.
-        This page never installs or starts anything for you.</p>
+      <p>Install Dibyt, run <code>dibyt init</code> once, then run the command above. This page never installs or starts
+        anything for you.</p>
+      <p><a href="https://github.com/Raj-Patel7807/dibyt#readme" rel="noreferrer">How to install Dibyt</a></p>
     </section>
   </main>
 </body>

@@ -67,12 +67,16 @@ export function usePaged<T>(load: (cursor?: string) => Promise<Page<T>>, refresh
     setLoadingMore(true);
     load(cursor)
       .then((next) => {
-        setExtra((old) => ({ items: [...(old?.items ?? []), ...next.items], cursor: next.next_cursor }));
+        // Keep the first page too: its last rows drop out of it when new rows arrive.
+        setExtra((old) => ({
+          items: [...(old?.items ?? first.data?.items ?? []), ...next.items],
+          cursor: next.next_cursor,
+        }));
         setMoreError(null);
       })
       .catch((err: unknown) => setMoreError(err instanceof Error ? err : new Error(String(err))))
       .finally(() => setLoadingMore(false));
-  }, [cursor, load]);
+  }, [cursor, load, first.data]);
 
   const items = first.data ? [...first.data.items, ...(extra?.items ?? [])] : null;
   // Rows can appear in both the refreshed first page and an extra page; keep the first copy.

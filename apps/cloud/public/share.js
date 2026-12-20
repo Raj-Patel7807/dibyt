@@ -18,6 +18,7 @@ function size(bytes) {
 }
 
 function fail(message) {
+  $('intro').hidden = true;
   $('name').textContent = 'This link cannot be used';
   $('error').textContent = message;
   $('error').hidden = false;
@@ -56,7 +57,7 @@ async function main() {
 
   const { collection, source, share } = body;
   $('name').textContent = collection.name;
-  $('summary').textContent = `${collection.file_count} files, ${size(collection.total_bytes)}` +
+  $('summary').textContent = `${collection.file_count} ${collection.file_count === 1 ? 'file' : 'files'}, ${size(collection.total_bytes)}` +
     (collection.version ? `, version ${collection.version}` : '');
   const sourceText = $('source');
   if (source.online) {
@@ -67,11 +68,12 @@ async function main() {
       (source.last_seen_at ? ` (last seen ${new Date(source.last_seen_at).toLocaleString()})` : '') +
       '. The files can be downloaded only while it is online.';
   }
+  document.title = `${collection.name} - Dibyt`;
   const limits = [];
   if (share.expires_at) limits.push(`expires ${new Date(share.expires_at).toLocaleString()}`);
-  if (share.downloads_left !== null) limits.push(`${share.downloads_left} downloads left`);
-  if (share.require_login) limits.push('your agent must be linked to a Dibyt account');
-  $('limits').textContent = limits.length ? `This link ${limits.join(', ')}.` : '';
+  if (share.downloads_left !== null) limits.push(`has ${share.downloads_left} ${share.downloads_left === 1 ? 'download' : 'downloads'} left`);
+  if (share.require_login) limits.push('needs an agent linked to a Dibyt account');
+  $('limits').textContent = limits.length ? `This link ${limits.join(' and ')}.` : '';
   $('details').hidden = false;
 
   if (share.scope !== 'download') {
@@ -79,7 +81,14 @@ async function main() {
     return;
   }
   $('command').textContent = `dibyt fetch --share ${token} --cloud ${location.origin} --dest ./downloads`;
-  $('copy').addEventListener('click', () => navigator.clipboard.writeText($('command').textContent));
+  $('copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('command').textContent);
+      $('copied').textContent = 'Copied';
+    } catch {
+      $('copied').textContent = 'Copying is blocked here: select the command and copy it.';
+    }
+  });
   $('download').hidden = false;
   const found = await agentRunning();
   $('agent').textContent = found ? 'A Dibyt agent is running on this computer.' : '';

@@ -1,27 +1,26 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { NavLink, Outlet } from 'react-router';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { useAuth } from './auth';
 import { useOnline, type Load } from './hooks';
 import { relativeTime } from './format';
+import { Icon, type IconName } from './icons';
 
-const NAV = [
-  ['/', 'Overview'],
-  ['/devices', 'Devices'],
-  ['/collections', 'Collections'],
-  ['/shares', 'Shares'],
-  ['/transfers', 'Transfers'],
-  ['/activity', 'Activity'],
-  ['/settings', 'Settings'],
-] as const;
+const NAV: readonly [string, string, IconName][] = [
+  ['/', 'Overview', 'overview'],
+  ['/collections', 'Collections', 'collections'],
+  ['/shares', 'Share links', 'shares'],
+  ['/transfers', 'Transfers', 'transfers'],
+  ['/devices', 'Devices', 'devices'],
+  ['/activity', 'Activity', 'activity'],
+  ['/settings', 'Settings', 'settings'],
+];
 
-/** The Dibyt mark: a file split into chunks, drawn as three bars. */
+/** The Dibyt mark: a letter D made of data blocks, with one block still on its way. */
 export function LogoMark({ size = 28 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false" className="mark">
-      <rect width="32" height="32" rx="8" />
-      <rect x="8" y="8" width="10" height="4" rx="2" fill="#fff" />
-      <rect x="8" y="14" width="16" height="4" rx="2" fill="#fff" />
-      <rect x="8" y="20" width="12" height="4" rx="2" fill="#fff" fillOpacity="0.7" />
+      <path d="M4 4h7v7H4zM4 12.5h7v7H4zM4 21h7v7H4zM12.5 4h7v7h-7zM12.5 21h7v7h-7z" />
+      <path d="M21 12.5h7v7h-7z" className="moving" />
     </svg>
   );
 }
@@ -35,53 +34,108 @@ export function Logo() {
   );
 }
 
+const ToastContext = createContext<(message: string) => void>(() => undefined);
+
+/** Shows a short confirmation after an action succeeded. */
+export const useToast = () => useContext(ToastContext);
+
 export function Layout() {
   const { account, signOut } = useAuth();
   const online = useOnline();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const [menu, setMenu] = useState(false);
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const showToast = useCallback((message: string) => setToast({ id: Date.now(), message }), []);
+
+  useEffect(() => setMenu(false), [pathname]);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const leave = async () => {
+    await signOut();
+    navigate('/login');
+  };
+
   return (
     <div className="shell">
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <header className="top">
-        <Logo />
-        <nav aria-label="Main">
-          <ul>
-            {NAV.map(([to, label]) => (
-              <li key={to}>
-                <NavLink to={to} end={to === '/'}>
-                  {label}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        <div className="who">
-          <span title={account?.email}>{account?.email}</span>
-          <button type="button" className="link" onClick={() => void signOut()}>
-            Sign out
+      <header className={menu ? 'side open' : 'side'}>
+        <div className="side-head">
+          <Link to="/" className="home" aria-label="Dibyt home">
+            <Logo />
+          </Link>
+          <button type="button" className="menu" aria-expanded={menu} aria-controls="menu" onClick={() => setMenu(!menu)}>
+            <Icon name={menu ? 'close' : 'menu'} />
+            <span className="sr-only">Menu</span>
           </button>
         </div>
+        <div className="side-body" id="menu">
+          <nav aria-label="Main">
+            <ul>
+              {NAV.map(([to, label, icon]) => (
+                <li key={to}>
+                  <NavLink to={to} end={to === '/'}>
+                    <Icon name={icon} />
+                    {label}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <div className="who">
+            <span title={account?.email}>{account?.email}</span>
+            <button type="button" onClick={() => void leave()}>
+              <Icon name="signout" size={18} />
+              Sign out
+            </button>
+          </div>
+        </div>
       </header>
-      {!online && (
-        <p className="banner warn" role="status">
-          You are offline. The data below may be out of date.
-        </p>
-      )}
-      <main id="main" tabIndex={-1}>
-        <Outlet />
-      </main>
+      <div className="content">
+        {!online && (
+          <p className="notice warn offline" role="status">
+            You are offline. The data below may be out of date.
+          </p>
+        )}
+        <main id="main" tabIndex={-1}>
+          <ToastContext.Provider value={showToast}>
+            <Outlet />
+          </ToastContext.Provider>
+        </main>
+      </div>
+      <div className="toasts" role="status">
+        {toast && (
+          <p key={toast.id} className="toast">
+            <Icon name="check" size={18} />
+            {toast.message}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
 
-export function PageTitle({ title, children }: { title: string; children?: ReactNode }) {
+export function PageTitle({ title, back, lead, children }: { title: string; back?: [string, string]; lead?: ReactNode; children?: ReactNode }) {
   useEffect(() => {
-    document.title = `${title} · Dibyt`;
+    document.title = `${title} - Dibyt`;
   }, [title]);
   return (
     <div className="page-title">
-      <h1>{title}</h1>
+      <div>
+        {back && (
+          <Link to={back[0]} className="back">
+            {back[1]}
+          </Link>
+        )}
+        <h1>{title}</h1>
+        {lead && <p className="lead">{lead}</p>}
+      </div>
       {children && <div className="actions">{children}</div>}
     </div>
   );
@@ -101,23 +155,47 @@ export function Loaded<T>({
 }) {
   if (load.data === null) {
     if (load.error) return <ErrorBox error={load.error} retry={load.reload} />;
-    return (
-      <p className="muted" role="status">
-        Loading…
-      </p>
-    );
+    return <Loading />;
   }
   return (
     <>
       {load.error && <ErrorBox error={load.error} retry={load.reload} stale />}
-      {isEmpty(load.data) && empty ? <div className="empty">{empty}</div> : children(load.data)}
+      {isEmpty(load.data) && empty ? empty : children(load.data)}
     </>
+  );
+}
+
+export function Loading() {
+  return (
+    <div className="loading" role="status">
+      <span className="blocks strip" aria-hidden="true">
+        {Array.from({ length: 6 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      Loading…
+    </div>
+  );
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <span className="blocks strip" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      <h2>{title}</h2>
+      {children}
+    </div>
   );
 }
 
 export function ErrorBox({ error, retry, stale = false }: { error: Error; retry?: () => void; stale?: boolean }) {
   return (
-    <div className="banner error" role="alert">
+    <div className="notice bad" role="alert">
+      <Icon name="alert" />
       <span>
         {stale ? 'Could not refresh: ' : ''}
         {error.message}
@@ -143,16 +221,8 @@ export function Presence({ online, lastSeen, revoked = false }: { online: boolea
   return (
     <span className="presence">
       <Badge tone={online ? 'ok' : 'muted'}>{online ? 'Online' : 'Offline'}</Badge>
-      <span className="muted small">seen {relativeTime(lastSeen)}</span>
+      {!online && <span className="muted small">{lastSeen ? `seen ${relativeTime(lastSeen)}` : 'never connected'}</span>}
     </span>
-  );
-}
-
-export function Progress({ value, label }: { value: number; label: string }) {
-  return (
-    <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
-      <div style={{ width: `${value}%` }} />
-    </div>
   );
 }
 
@@ -201,15 +271,15 @@ export function Confirm({
       <h2 id={titleId}>{title}</h2>
       <div>{message}</div>
       {error && (
-        <p className="banner error" role="alert">
+        <p className="notice bad" role="alert">
           {error}
         </p>
       )}
       <div className="dialog-actions">
         <button type="button" onClick={onClose} disabled={busy}>
-          Cancel
+          Go back
         </button>
-        <button type="button" className={danger ? 'danger' : 'primary'} onClick={() => void confirm()} disabled={busy}>
+        <button type="button" className={danger ? 'primary danger' : 'primary'} onClick={() => void confirm()} disabled={busy}>
           {busy ? 'Working…' : confirmLabel}
         </button>
       </div>
@@ -217,8 +287,13 @@ export function Confirm({
   );
 }
 
-export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
+export function CopyButton({ text, label = 'Copy', iconOnly = false }: { text: string; label?: string; iconOnly?: boolean }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    if (state !== 'copied') return;
+    const timer = setTimeout(() => setState('idle'), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -228,14 +303,27 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
     }
   };
   return (
-    <>
-      <button type="button" onClick={() => void copy()}>
-        {label}
+    <span className="copy">
+      <button type="button" className={iconOnly ? 'icon-only' : undefined} title={iconOnly ? label : undefined} onClick={() => void copy()}>
+        <Icon name={state === 'copied' ? 'check' : 'copy'} size={18} />
+        <span className={iconOnly ? 'sr-only' : undefined}>{label}</span>
       </button>
       <span className="small muted" role="status">
         {state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed: select the text and copy it' : ''}
       </span>
-    </>
+    </span>
+  );
+}
+
+/** A terminal command to run, with a copy button. */
+export function Command({ text, label = 'Copy command' }: { text: string; label?: string }) {
+  return (
+    <div className="command">
+      <pre tabIndex={0}>
+        <code>{text}</code>
+      </pre>
+      <CopyButton text={text} label={label} iconOnly />
+    </div>
   );
 }
 

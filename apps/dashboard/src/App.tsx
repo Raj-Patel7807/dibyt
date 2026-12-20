@@ -1,9 +1,10 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { useAuth } from './auth';
-import { ErrorBox, Layout, PageTitle } from './components';
+import { Empty, ErrorBox, Layout, Loading, PageTitle } from './components';
 import { Activity } from './pages/Activity';
 import { CollectionDetail, Collections } from './pages/Collections';
 import { Devices } from './pages/Devices';
+import { Landing } from './pages/Landing';
 import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Settings } from './pages/Settings';
@@ -30,33 +31,39 @@ export function App() {
   );
 }
 
-/** Pages behind sign-in. Without a session the browser goes to /login and comes back after. */
+/**
+ * Pages behind sign-in. A visitor sees the product page at "/"; any other address goes
+ * to /login and comes back after signing in.
+ */
 function Protected() {
   const { account, checking, startError } = useAuth();
   const location = useLocation();
   if (checking) {
     return (
-      <p className="muted center" role="status">
-        Loading…
-      </p>
+      <div className="standalone">
+        <Loading />
+      </div>
     );
   }
   if (!account && startError) {
     return (
-      <main id="main" className="login">
+      <main id="main" className="standalone">
         <ErrorBox error={new Error(startError)} retry={() => window.location.reload()} />
       </main>
     );
   }
-  if (!account) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
-  return <Layout />;
+  if (account) return <Layout />;
+  if (location.pathname === '/') return <Landing />;
+  return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
 }
 
 function NotFound() {
   return (
     <>
       <PageTitle title="Page not found" />
-      <p>This page does not exist.</p>
+      <Empty title="Nothing is at this address">
+        <p>The link may be old, or the address may have a typo.</p>
+      </Empty>
     </>
   );
 }

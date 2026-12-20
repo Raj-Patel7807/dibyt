@@ -54,6 +54,22 @@ describe('Api client', () => {
     expect(api.hasSession()).toBe(false);
   });
 
+  it('can refresh again after a call that was made while signed out', async () => {
+    const api = new Api('', storage);
+    await expect(api.me()).rejects.toMatchObject({ status: 401 }); // no session, so no refresh request
+    await api.login('me@example.com', PASSWORD);
+    const realFetch = globalThis.fetch;
+    let expired = true; // the access token ran out: one 401, then the refreshed token works
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/me') && expired) {
+        expired = false;
+        return new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'expired' } }), { status: 401 });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    expect((await api.me()).email).toBe('me@example.com');
+  });
+
   it('sends an Idempotency-Key with every POST and reports the cloud error message', async () => {
     cloud.transfers.push((await import('./test/fakeCloud')).transfer({ state: 'completed' }));
     const api = new Api('', storage);

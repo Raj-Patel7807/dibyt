@@ -76,8 +76,8 @@ describe.skipIf(!BASE)('dashboard client against the real cloud', () => {
     });
     const t = await api.transfer(transferId);
     const mine = new Set([publisher.id, receiver.id]);
-    expect(direction(t, mine)).toBe('local');
-    expect(direction(t, new Set([receiver.id]))).toBe('incoming');
+    expect(direction(t.destination_device_id, t.source_device_id, mine)).toBe('local');
+    expect(direction(t.destination_device_id, t.source_device_id, new Set([receiver.id]))).toBe('incoming');
     expect(availableCommands(t.state)).toEqual(['resume', 'cancel']);
 
     const sent = await api.sendCommand(transferId, 'resume');

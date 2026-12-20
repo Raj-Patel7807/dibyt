@@ -9,6 +9,7 @@
 | OpenSSL | 3.x (system library) | Apache-2.0 | TLS 1.3 for data-plane and cloud connections. Linked from the operating system; the `.deb` depends on `libssl3`. |
 | Cloud npm packages (`pg` and dev tools) | see `apps/cloud/package.json` | MIT and compatible | Cloud control plane runtime and tests |
 | Dashboard npm packages | see `apps/dashboard/package.json` | MIT and compatible | Web dashboard build and tests |
+| Archivo font (variable, weight and width) | 5.3.1 (`@fontsource-variable/archivo`) | OFL-1.1 | Dashboard and share page text. Redistributed in `apps/dashboard/public/assets/` with its license, `archivo-LICENSE.txt` |
 
 ## Historical academic material
 

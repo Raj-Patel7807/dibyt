@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useAuth } from '../auth';
-import { PageTitle } from '../components';
+import { Command, ErrorBox, PageTitle } from '../components';
 import { dateTime } from '../format';
 
 interface LocalStatus {
@@ -15,11 +15,11 @@ interface LocalStatus {
 const LOCAL_API = 'http://127.0.0.1:9081';
 
 export function Settings() {
-  const { account, signOut } = useAuth();
+  const { account } = useAuth();
   return (
     <>
       <PageTitle title="Settings" />
-      <section className="card" aria-labelledby="account">
+      <section className="panel pad" aria-labelledby="account">
         <h2 id="account">Account</h2>
         <dl className="facts">
           <dt>Email</dt>
@@ -27,17 +27,14 @@ export function Settings() {
           <dt>Created</dt>
           <dd>{dateTime(account?.created_at ?? null)}</dd>
         </dl>
-        <button type="button" onClick={() => void signOut()}>
-          Sign out
-        </button>
       </section>
-      <section className="card" aria-labelledby="link-help">
+      <section className="panel pad" aria-labelledby="link-help">
         <h2 id="link-help">Agent settings</h2>
         <p>
-          Agent settings live on each machine, not in the cloud. Use <code>dibyt config show</code> and{' '}
-          <code>dibyt config set</code> there. For share links, set <code>advertise_endpoint</code> to an address
-          receivers can reach.
+          Settings live on each machine, not in the cloud; <code>dibyt config show</code> lists them. Before you share,
+          tell the agent which address receivers can reach, then restart <code>dibyt-server</code>.
         </p>
+        <Command text="dibyt config set advertise_endpoint <host>:9080" />
       </section>
       <LocalAgent />
     </>
@@ -47,7 +44,7 @@ export function Settings() {
 function LocalAgent() {
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<LocalStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
 
   const check = async (event: FormEvent) => {
@@ -61,7 +58,9 @@ function LocalAgent() {
     } catch (err) {
       setStatus(null);
       setError(
-        `${err instanceof Error ? err.message : String(err)}. Is dibyt-server running on this computer, and is ${location.origin} in its api_origins setting?`,
+        new Error(
+          `${err instanceof Error ? err.message : String(err)}. Is dibyt-server running on this computer, and is ${location.origin} in its api_origins setting?`,
+        ),
       );
     } finally {
       setBusy(false);
@@ -69,7 +68,7 @@ function LocalAgent() {
   };
 
   return (
-    <section className="card" aria-labelledby="local">
+    <section className="panel pad" aria-labelledby="local">
       <h2 id="local">This computer's agent</h2>
       <p className="small muted">
         Reads the local agent API at {LOCAL_API}. The token is in the agent home's <code>token</code> file. It is sent
@@ -84,11 +83,7 @@ function LocalAgent() {
           {busy ? 'Checking…' : 'Check local agent'}
         </button>
       </form>
-      {error && (
-        <p className="banner error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <ErrorBox error={error} />}
       {status && (
         <dl className="facts" aria-live="polite">
           <dt>Agent</dt>

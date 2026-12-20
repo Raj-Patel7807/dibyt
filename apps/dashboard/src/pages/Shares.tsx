@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import type { Share } from '../api';
 import { useApi } from '../auth';
-import { Badge, Confirm, LoadMore, Loaded, PageTitle } from '../components';
-import { dateTime } from '../format';
+import { Badge, Confirm, Empty, LoadMore, Loaded, PageTitle, useToast } from '../components';
+import { dateTime, relativeTime } from '../format';
 import { usePaged } from '../hooks';
 import { shareStatus, useNames } from '../lookups';
 
@@ -12,12 +12,25 @@ export function Shares() {
   const list = usePaged(api.shares, 15_000);
   return (
     <>
-      <PageTitle title="Share links" />
-      <p className="muted small">
-        A link is shown only once, when it is created. To share again, create a new link from the collection page.
-      </p>
-      <Loaded load={list} empty={<p>No share links yet. Open a <Link to="/collections">collection</Link> to create one.</p>}>
-        {(shares) => <ShareTable shares={shares} onChange={list.reload} showCollection />}
+      <PageTitle
+        title="Share links"
+        lead="A link is shown only once, when you create it. To share again, create a new one from the collection."
+      />
+      <Loaded
+        load={list}
+        empty={
+          <Empty title="No share links yet">
+            <p>
+              Open a <Link to="/collections">collection</Link> and create a link for the person who should get the files.
+            </p>
+          </Empty>
+        }
+      >
+        {(shares) => (
+          <div className="panel">
+            <ShareTable shares={shares} onChange={list.reload} showCollection />
+          </div>
+        )}
       </Loaded>
       <LoadMore more={list.more} loading={list.loadingMore} onClick={list.loadMore} />
     </>
@@ -27,6 +40,7 @@ export function Shares() {
 export function ShareTable({ shares, onChange, showCollection = false }: { shares: Share[]; onChange: () => void; showCollection?: boolean }) {
   const api = useApi();
   const names = useNames();
+  const toast = useToast();
   const [revoking, setRevoking] = useState<Share | null>(null);
   return (
     <>
@@ -50,7 +64,9 @@ export function ShareTable({ shares, onChange, showCollection = false }: { share
               <tr key={s.id}>
                 {showCollection && (
                   <td data-label="Collection">
-                    <Link to={`/collections/${s.collection_id}`}>{names.collectionName(s.collection_id)}</Link>
+                    <Link to={`/collections/${s.collection_id}`} className="strong">
+                      {names.collectionName(s.collection_id)}
+                    </Link>
                   </td>
                 )}
                 <td data-label="Status">
@@ -58,17 +74,17 @@ export function ShareTable({ shares, onChange, showCollection = false }: { share
                 </td>
                 <td data-label="Access">
                   {s.scope === 'view' ? 'View only' : 'Download'}
-                  {s.require_login ? ' · login required' : ''}
+                  {s.require_login ? ', account needed' : ''}
                 </td>
                 <td data-label="Downloads">
                   {s.download_count}
                   {s.max_downloads !== null ? ` of ${s.max_downloads}` : ''}
                 </td>
-                <td data-label="Expires">{s.expires_at ? dateTime(s.expires_at) : 'Never'}</td>
-                <td data-label="Created">{dateTime(s.created_at)}</td>
-                <td>
+                <td data-label="Expires" title={dateTime(s.expires_at)}>{s.expires_at ? relativeTime(s.expires_at) : 'Never'}</td>
+                <td data-label="Created" title={dateTime(s.created_at)}>{relativeTime(s.created_at)}</td>
+                <td className="row-actions">
                   {!s.revoked_at && (
-                    <button type="button" className="danger" onClick={() => setRevoking(s)}>
+                    <button type="button" className="danger quiet" onClick={() => setRevoking(s)}>
                       Revoke
                     </button>
                   )}
@@ -92,6 +108,7 @@ export function ShareTable({ shares, onChange, showCollection = false }: { share
           onConfirm={async () => {
             await api.revokeShare(revoking.id);
             onChange();
+            toast('Share link revoked');
           }}
           onClose={() => setRevoking(null)}
         />

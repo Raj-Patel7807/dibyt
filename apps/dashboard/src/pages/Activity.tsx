@@ -1,20 +1,54 @@
 import { Link } from 'react-router';
+import type { ActivityEvent } from '../api';
 import { useApi } from '../auth';
 import { LoadMore, Loaded, PageTitle } from '../components';
 import { dateTime, relativeTime, shortId } from '../format';
 import { useLoad, usePaged } from '../hooks';
+import { Icon, type IconName } from '../icons';
 import { useNames } from '../lookups';
 
 const EVENT_TEXT: Record<string, string> = {
-  'device.online': 'Device came online',
-  'device.offline': 'Device went offline',
+  'device.online': 'Agent started',
+  'device.offline': 'Agent stopped',
   'collection.published': 'Collection published',
   'collection.unpublished': 'Collection unpublished',
   'transfer.created': 'Transfer started',
-  'transfer.state_changed': 'Transfer changed state',
-  'transfer.progress': 'Transfer progress',
-  'command.state_changed': 'Command changed state',
+  'transfer.progress': 'Files received',
 };
+
+function eventText(e: ActivityEvent): string {
+  if (e.type === 'transfer.state_changed') return `Transfer is ${e.data.state ?? 'in a new state'}`;
+  if (e.type === 'command.state_changed') return `Command ${e.data.state ?? 'changed state'}`;
+  return EVENT_TEXT[e.type] ?? e.type;
+}
+
+function eventIcon(type: string): IconName {
+  if (type.startsWith('device')) return 'devices';
+  if (type.startsWith('collection')) return 'collections';
+  return type.startsWith('command') ? 'settings' : 'transfers';
+}
+
+const AUDIT_TEXT: Record<string, string> = {
+  'account.registered': 'Account created',
+  'auth.login': 'Signed in',
+  'auth.login_failed': 'Failed sign-in',
+  'auth.logout': 'Signed out',
+  'auth.refresh_reuse_detected': 'Session ended: its token was used twice',
+  'device.registered': 'Device added',
+  'device.credential_rotated': 'Device credential replaced',
+  'device.revoked': 'Device revoked',
+  'collection.published': 'Collection published',
+  'collection.updated': 'Collection updated',
+  'collection.unpublished': 'Collection unpublished',
+  'share.created': 'Share link created',
+  'share.revoked': 'Share link revoked',
+  'share.redeemed': 'Share link used for a download',
+};
+
+/** "command.pause" reads as "Command: pause"; unknown actions are shown as they are. */
+function auditText(action: string): string {
+  return AUDIT_TEXT[action] ?? (action.startsWith('command.') ? `Command: ${action.slice(8)}` : action);
+}
 
 export function Activity() {
   const api = useApi();
@@ -24,59 +58,69 @@ export function Activity() {
 
   return (
     <>
-      <PageTitle title="Activity" />
-      <section className="card" aria-labelledby="events">
-        <h2 id="events">Agent activity</h2>
-        <Loaded load={events} empty={<p className="muted">No activity yet. Linked agents report events here.</p>}>
-          {(rows) => (
-            <ul className="rows">
-              {rows.map((e) => (
-                <li key={e.id}>
-                  <span>{EVENT_TEXT[e.type] ?? e.type}</span>
-                  <span className="small muted">{names.deviceName(e.device_id)}</span>
-                  {e.transfer_id && <Link to={`/transfers/${e.transfer_id}`}>{shortId(e.transfer_id)}</Link>}
-                  {e.collection_id && !e.transfer_id && (
-                    <Link to={`/collections/${e.collection_id}`}>{names.collectionName(e.collection_id)}</Link>
-                  )}
-                  <time className="small muted" dateTime={e.occurred_at} title={dateTime(e.occurred_at)}>
-                    {relativeTime(e.occurred_at)}
-                  </time>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Loaded>
-        <LoadMore more={events.more} loading={events.loadingMore} onClick={events.loadMore} />
-      </section>
-
-      <section className="card" aria-labelledby="audit">
-        <h2 id="audit">Security log</h2>
-        <p className="small muted">Sign-ins, device changes, publishes, share links and commands for this account (latest 100).</p>
-        <Loaded load={audit} isEmpty={(a) => a.items.length === 0} empty={<p className="muted">Nothing recorded yet.</p>}>
-          {(a) => (
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Action</th>
-                  <th scope="col">Target</th>
-                  <th scope="col">Time</th>
-                </tr>
-              </thead>
-              <tbody>
-                {a.items.map((row, index) => (
-                  <tr key={`${row.created_at}-${index}`}>
-                    <td data-label="Action">
-                      <code>{row.action}</code>
-                    </td>
-                    <td data-label="Target">{row.target_id ? shortId(row.target_id) : '—'}</td>
-                    <td data-label="Time">{dateTime(row.created_at)}</td>
-                  </tr>
+      <PageTitle title="Activity" lead="What your agents reported, and what happened on this account." />
+      <div className="columns even">
+        <section className="panel" aria-labelledby="events">
+          <div className="panel-head">
+            <h2 id="events">Agents</h2>
+          </div>
+          <Loaded load={events} empty={<p className="muted pad">No activity yet. Linked agents report events here.</p>}>
+            {(rows) => (
+              <ul className="rows timeline">
+                {rows.map((e) => (
+                  <li key={e.id}>
+                    <Icon name={eventIcon(e.type)} size={18} />
+                    <div className="grow">
+                      {eventText(e)}
+                      <div className="small muted">
+                        {names.deviceName(e.device_id)}
+                        {e.collection_id && `, ${names.collectionName(e.collection_id)}`}
+                        {e.transfer_id && (
+                          <>
+                            , <Link to={`/transfers/${e.transfer_id}`}>open transfer</Link>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <time className="small muted" dateTime={e.occurred_at} title={dateTime(e.occurred_at)}>
+                      {relativeTime(e.occurred_at)}
+                    </time>
+                  </li>
                 ))}
-              </tbody>
-            </table>
-          )}
-        </Loaded>
-      </section>
+              </ul>
+            )}
+          </Loaded>
+          <LoadMore more={events.more} loading={events.loadingMore} onClick={events.loadMore} />
+        </section>
+
+        <section className="panel" aria-labelledby="audit">
+          <div className="panel-head">
+            <h2 id="audit">Security log</h2>
+            <span className="small muted">Latest 100</span>
+          </div>
+          <Loaded load={audit} isEmpty={(a) => a.items.length === 0} empty={<p className="muted pad">Nothing recorded yet.</p>}>
+            {(a) => (
+              <ul className="rows timeline">
+                {a.items.map((row, index) => (
+                  <li key={`${row.created_at}-${index}`}>
+                    <div className="grow">
+                      {auditText(row.action)}
+                      {row.target_id && (
+                        <div className="small muted">
+                          <code>{shortId(row.target_id)}</code>
+                        </div>
+                      )}
+                    </div>
+                    <time className="small muted" dateTime={row.created_at} title={dateTime(row.created_at)}>
+                      {relativeTime(row.created_at)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Loaded>
+        </section>
+      </div>
     </>
   );
 }

@@ -17,6 +17,18 @@ export function percent(done: number, total: number): number {
   return Math.min(100, Math.floor((done / total) * 100));
 }
 
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.round((seconds % 3600) / 60);
+  return hours >= 24 ? `${Math.round(hours / 24)} d` : `${hours} h ${minutes} min`;
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
 /** "3 min ago", "in 2 h", or "never" for a missing time. */
 export function relativeTime(iso: string | null, now = Date.now()): string {
   if (!iso) return 'never';
@@ -38,6 +50,11 @@ export function relativeTime(iso: string | null, now = Date.now()): string {
 
 export function dateTime(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString() : '—';
+}
+
+/** Quotes a value for a POSIX shell unless it holds only plain path characters. */
+export function shellQuote(value: string): string {
+  return /^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** Short form of an ID for tables: the prefix and the last 6 characters. */

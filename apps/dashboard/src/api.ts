@@ -68,12 +68,16 @@ export interface Share {
 export interface Transfer {
   id: string;
   collection_id: string;
-  source_device_id: string;
+  /** Null when the receiving agent does not report it (the usual case). */
+  source_device_id: string | null;
   destination_device_id: string;
   share_id: string | null;
   state: TransferState;
   bytes_total: number;
+  /** Bytes of complete files whose SHA-256 was checked. */
   bytes_verified: number;
+  /** Also counts bytes stored for files still in progress. Null from agents that do not report it. */
+  bytes_durable: number | null;
   files_total: number;
   files_verified: number;
   created_at: string;
@@ -103,6 +107,7 @@ export interface ActivityEvent {
   transfer_id: string | null;
   command_id: string | null;
   collection_id: string | null;
+  data: { state?: string; version?: number };
 }
 
 export interface AuditEntry {
@@ -191,7 +196,23 @@ export class Api {
     this.call<Command>('POST', `/transfers/${transferId}/commands`, { type });
   command = (id: string) => this.call<Command>('GET', `/commands/${id}`);
   events = (cursor?: string) => this.call<Page<ActivityEvent>>('GET', withCursor('/events', cursor));
+  allDevices = () => this.all<Device>('/devices');
+  allCollections = () => this.all<Collection>('/collections');
+  allShares = () => this.all<Share>('/shares');
   audit = () => this.call<{ items: AuditEntry[] }>('GET', '/audit?limit=100');
+
+  /** Every item of a list, up to 1000. */
+  private async all<T>(path: string): Promise<T[]> {
+    const items: T[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 5; pages++) {
+      const page: Page<T> = await this.call('GET', `${path}?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      items.push(...page.items);
+      cursor = page.next_cursor;
+      if (!cursor) break;
+    }
+    return items;
+  }
 
   /** An account call. On 401 it refreshes the session once and tries again. */
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -218,10 +239,10 @@ export class Api {
         if (err instanceof ApiError && err.status === 401) this.forget();
         else throw err;
         return false;
-      } finally {
-        this.refreshing = null;
       }
-    })();
+    })().finally(() => {
+      this.refreshing = null;
+    });
     return this.refreshing;
   }
 
