@@ -99,6 +99,7 @@ private:
     void enqueue_event(std::string_view type, std::string_view transfer_id, std::string_view command_id,
                        std::string_view collection_id, const std::string& data_json);
     void reap_jobs();
+    void fail_interrupted_commands();
 
     storage::Database& db_;
     SyncConfig config_;
@@ -106,6 +107,7 @@ private:
     std::mutex jobs_mutex_;
     std::vector<std::unique_ptr<Job>> jobs_;
     std::chrono::steady_clock::time_point next_heartbeat_{};
+    bool transfers_changed_{false}; // in the last round
 };
 
 // Status for `dibyt cloud status`, read from the agent database.

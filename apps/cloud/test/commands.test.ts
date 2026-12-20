@@ -72,6 +72,7 @@ describe('commands', () => {
     const create = (token: string, type: string, id = transferId) =>
       call(app, 'POST', `/api/v1/transfers/${id}/commands`, { token, body: { type } });
     assert.equal((await create(user.access, 'explode')).status, 400);
+    assert.equal((await create(user.access, 'constructor')).status, 400, 'names every object has are not commands');
     assert.equal((await create(user.access, 'pause')).status, 409, 'a paused transfer cannot be paused');
     assert.equal((await create(user.access, 'retry')).status, 409, 'only a failed transfer can be retried');
     assert.equal((await create(bob.access, 'resume')).status, 404, "another account's transfer does not exist for you");

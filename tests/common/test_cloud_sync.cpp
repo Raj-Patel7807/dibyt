@@ -206,7 +206,7 @@ void test_reports(Harness& h) {
                   sent.dump().find("plan.txt") == std::string::npos,
               "no file names leave the machine");
         check(h.cloud.transfers.size() == 1 && h.cloud.transfers[0]["version"] == 1 &&
-                  h.cloud.transfers[0]["state"] == "queued",
+                  h.cloud.transfers[0]["state"] == "queued" && h.cloud.transfers[0]["bytes_durable"] == 0,
               "transfer snapshot version 1");
     }
     check(round(sync) == ErrorCode::kOk, "second round");
@@ -272,6 +272,18 @@ void test_commands(Harness& h) {
     check(round(sync) == ErrorCode::kOk, "cancel round");
     check(h.state_of(t) == TransferState::kCanceled, "cancel applied");
     check(h.cloud.states_of(cancel) == std::vector<std::string>{"acknowledged", "completed"}, "cancel completed");
+}
+
+// The agent stopped after it accepted a resume but before the download started.
+void test_interrupted_resume(Harness& h) {
+    const auto t = h.add_transfer("t_interrupted", TransferState::kPaused);
+    const auto id = contract::generate_id(contract::IdKind::kCommand);
+    const json record = {{"type", "resume"}, {"transfer_id", t.value()}, {"state", "acknowledged"},
+                         {"reported", "acknowledged"}, {"code", ""}, {"message", ""}, {"updated", 0}};
+    check(h.agent_db.set_metadata("cloud:command:" + id, record.dump()) == ErrorCode::kOk, "store command");
+    dibyt::cloud::CloudSync restarted(h.agent_db, h.config());
+    check(round(restarted) == ErrorCode::kOk, "round after the restart");
+    check(h.cloud.states_of(id) == std::vector<std::string>{"failed"}, "an interrupted resume does not stay open");
 }
 
 // A real download from a data-plane server: paused, then resumed by a cloud command.
@@ -350,6 +362,13 @@ void test_resume_runs_download(Harness& h) {
     check(fs::file_size(dest / "big.bin") == 8u << 20, "file complete");
     check(round(sync) == ErrorCode::kOk, "report round");
     check(h.cloud.states_of(resume) == std::vector<std::string>{"acknowledged", "completed"}, "resume completed");
+    {
+        std::lock_guard lock(h.cloud.mutex);
+        const auto& first = *std::find_if(h.cloud.transfers.begin(), h.cloud.transfers.end(),
+                                          [&](const json& r) { return r["id"] == id.value(); });
+        check(first["bytes_verified"] == 0 && first["bytes_durable"] >= 1u << 20,
+              "progress inside an unfinished file is reported");
+    }
     server.stop();
 }
 
@@ -433,6 +452,7 @@ int main() {
 
     test_reports(h);
     test_commands(h);
+    test_interrupted_resume(h);
     test_resume_runs_download(h);
     test_outage_and_limits(h);
     test_unreachable_and_revoked(h);

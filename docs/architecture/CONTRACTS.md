@@ -76,8 +76,8 @@ Manifest    { id, collection_id, version, created_at, file_count, total_bytes,
 Share       { id, collection_id, created_by, created_at, expires_at?,
               max_downloads?, download_count, revoked_at? }
 Transfer    { id, collection_id, manifest_id, source_device_id, destination_device_id,
-              share_id?, state, bytes_total, bytes_verified, files_total, files_verified,
-              created_at, updated_at, reported_at?, error?: { code, message } }
+              share_id?, state, bytes_total, bytes_verified, bytes_durable?, files_total,
+              files_verified, created_at, updated_at, reported_at?, error?: { code, message } }
 Command     { id, type, transfer_id, target_device_id, issued_by, state,
               created_at, expires_at, delivered_at?, acknowledged_at?, finished_at?,
               result?: { code, message } }
@@ -90,6 +90,9 @@ Event       { id, type, device_id, sequence, occurred_at,
 - **Transfer reports:** the receiving agent sends the whole transfer as a snapshot with a `version`
   that only goes up. The cloud ignores a version it already has (late or repeated request) and
   never changes a `completed` or `canceled` transfer (D-036).
+- **Transfer progress:** `bytes_verified` counts only complete files whose SHA-256 was checked.
+  `bytes_durable` (optional in reports) also counts the bytes already stored safely for files still
+  in progress, so `bytes_verified <= bytes_durable <= bytes_total`.
 - **Event types:** `device.online`, `device.offline`, `collection.published`,
   `collection.unpublished`, `transfer.created`, `transfer.state_changed`, `transfer.progress`,
   `command.state_changed`.

@@ -29,6 +29,8 @@ constexpr std::string_view kSequenceKey = "cloud:event_sequence";
 constexpr std::string_view kLastSuccessKey = "cloud:last_success";
 constexpr std::string_view kLastErrorKey = "cloud:last_error";
 constexpr size_t kEventBatch = 100;
+constexpr uint32_t kActivePollSeconds = 2;          // poll wait while a transfer makes progress
+constexpr uint64_t kProgressEventSeconds = 15;      // progress events per transfer are at least this far apart
 constexpr uint64_t kKeepFinishedSeconds = 7 * 24 * 3600; // finished commands are forgotten after a week
 
 std::string now_text() {
@@ -78,7 +80,9 @@ std::string pad_sequence(uint64_t sequence) {
 
 } // namespace
 
-CloudSync::CloudSync(storage::Database& agent_db, SyncConfig config) : db_(agent_db), config_(std::move(config)) {}
+CloudSync::CloudSync(storage::Database& agent_db, SyncConfig config) : db_(agent_db), config_(std::move(config)) {
+    fail_interrupted_commands();
+}
 
 CloudSync::~CloudSync() {
     stop_jobs();
@@ -225,6 +229,7 @@ ErrorCode CloudSync::push_transfers(std::string& error) {
         return err;
     }
     ErrorCode result = ErrorCode::kOk;
+    transfers_changed_ = false;
     for (const auto& view : transfers) {
         const auto& r = view.record;
         // Local folder copies have no collection or manifest in the cloud.
@@ -236,22 +241,31 @@ ErrorCode CloudSync::push_transfers(std::string& error) {
         const std::string key = std::string(kTransferKey) + r.id.value();
         const std::string state(contract::to_string(r.state));
         const uint64_t bytes = std::min<uint64_t>(view.progress.verified_bytes, r.bytes_total);
+        const uint64_t durable = std::clamp<uint64_t>(view.progress.durable_bytes, bytes, r.bytes_total);
         const uint64_t files = std::min<uint64_t>(view.progress.files_completed, r.files_total);
         std::string text;
         const bool known = db_.get_metadata(key, text) == ErrorCode::kOk;
         json stored = parse_object(text);
         const std::string previous = text_of(stored, "state");
         if (!known || previous != state || number_of(stored, "bytes") != bytes ||
+            number_of(stored, "durable") != durable ||
             number_of(stored, "files") != files || text_of(stored, "error") != r.error_code) {
+            const bool progress_event = files != number_of(stored, "files") &&
+                                        now_seconds() >= number_of(stored, "event_at") + kProgressEventSeconds;
+            const bool event = !known || previous != state || progress_event;
             // The version only goes up, so the cloud can ignore an older report that arrives late.
             stored = {{"version", number_of(stored, "version") + 1}, {"state", state}, {"bytes", bytes},
-                      {"files", files}, {"error", r.error_code}, {"sent", false}};
+                      {"durable", durable}, {"files", files}, {"error", r.error_code},
+                      {"event_at", event ? now_seconds() : number_of(stored, "event_at")}, {"sent", false}};
             (void)db_.set_metadata(key, stored.dump());
+            transfers_changed_ = true;
             const char* type = !known ? "transfer.created"
                                : previous != state ? "transfer.state_changed"
                                                    : "transfer.progress";
-            enqueue_event(type, r.id.value(), "", r.collection_id,
-                          json{{"state", state}, {"bytes_verified", bytes}, {"files_verified", files}}.dump());
+            if (event) {
+                enqueue_event(type, r.id.value(), "", r.collection_id,
+                              json{{"state", state}, {"bytes_verified", bytes}, {"files_verified", files}}.dump());
+            }
         }
         if (is_true(stored, "sent") || result != ErrorCode::kOk) {
             continue;
@@ -263,6 +277,7 @@ ErrorCode CloudSync::push_transfers(std::string& error) {
                      {"version", number_of(stored, "version")},
                      {"bytes_total", r.bytes_total},
                      {"bytes_verified", bytes},
+                     {"bytes_durable", durable},
                      {"files_total", r.files_total},
                      {"files_verified", files}};
         if (!r.error_code.empty()) {
@@ -650,6 +665,21 @@ ErrorCode CloudSync::report_commands(std::string& error) {
     return ErrorCode::kOk;
 }
 
+// A resume or retry is done once its download starts in this process. If the agent
+// stopped before that, nothing would ever finish the command, so say that it failed.
+void CloudSync::fail_interrupted_commands() {
+    std::vector<std::pair<std::string, std::string>> records;
+    (void)db_.list_metadata(kCommandKey, records);
+    for (const auto& [key, text] : records) {
+        const json record = parse_object(text);
+        const std::string type = text_of(record, "type");
+        if (text_of(record, "state") == "acknowledged" && (type == "resume" || type == "retry")) {
+            set_command_state(key.substr(kCommandKey.size()), "failed", "internal_error",
+                              "the agent restarted before the download started; send the command again");
+        }
+    }
+}
+
 // ---- Rounds -------------------------------------------------------------------------
 
 ErrorCode CloudSync::sync_once(uint32_t wait_seconds, std::string& error) {
@@ -683,7 +713,10 @@ void CloudSync::run(const std::atomic<bool>& stop) {
     bool was_failing = false;
     while (!stop.load()) {
         std::string error;
-        const auto err = sync_once(config_.poll_wait_seconds, error);
+        // While a transfer moves, poll briefly so that its progress is reported often.
+        const uint32_t wait = std::min(config_.poll_wait_seconds, transfers_changed_ ? kActivePollSeconds
+                                                                                     : config_.poll_wait_seconds);
+        const auto err = sync_once(wait, error);
         if (err == ErrorCode::kUnauthorized) {
             log(observability::LogLevel::kError, "cloud_unauthorized", error);
             return;

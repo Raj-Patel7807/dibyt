@@ -187,7 +187,8 @@ function transferJson(r: Record<string, unknown>) {
   return {
     id: r.id, collection_id: r.collection_id, manifest_id: r.manifest_id, source_device_id: r.source_device_id,
     destination_device_id: r.destination_device_id, share_id: r.share_id, state: r.state,
-    bytes_total: num(r.bytes_total), bytes_verified: num(r.bytes_verified), files_total: num(r.files_total),
+    bytes_total: num(r.bytes_total), bytes_verified: num(r.bytes_verified),
+    bytes_durable: r.bytes_durable == null ? null : num(r.bytes_durable), files_total: num(r.files_total),
     files_verified: num(r.files_verified), created_at: iso(r.created_at), updated_at: iso(r.updated_at),
     reported_at: iso(r.reported_at), error: r.error_code ? { code: r.error_code } : null,
   };
@@ -465,7 +466,7 @@ async function agentUnpublish(ctx: Context): Promise<Reply> {
 async function reportTransfer(ctx: Context): Promise<Reply> {
   const d = device(ctx);
   only(ctx.body, ['id', 'collection_id', 'manifest_id', 'source_device_id', 'share_id', 'state', 'version',
-                  'bytes_total', 'bytes_verified', 'files_total', 'files_verified', 'error_code']);
+                  'bytes_total', 'bytes_verified', 'bytes_durable', 'files_total', 'files_verified', 'error_code']);
   const transferId = id('transfer', ctx.body.id, 'id');
   const version = int(ctx.body, 'version', 1);
   const state = text(ctx.body, 'state', 1, 16);
@@ -477,6 +478,7 @@ async function reportTransfer(ctx: Context): Promise<Reply> {
     share: ctx.body.share_id == null ? null : id('share', ctx.body.share_id, 'share_id'),
     bytesTotal: int(ctx.body, 'bytes_total', 0),
     bytesVerified: int(ctx.body, 'bytes_verified', 0),
+    bytesDurable: ctx.body.bytes_durable == null ? null : int(ctx.body, 'bytes_durable', 0),
     filesTotal: int(ctx.body, 'files_total', 0),
     filesVerified: int(ctx.body, 'files_verified', 0),
     error: optionalText(ctx.body, 'error_code', 32),
@@ -484,15 +486,20 @@ async function reportTransfer(ctx: Context): Promise<Reply> {
   if (values.bytesVerified > values.bytesTotal || values.filesVerified > values.filesTotal) {
     throw badRequest('verified counts cannot exceed totals');
   }
+  if (values.bytesDurable !== null && (values.bytesDurable < values.bytesVerified || values.bytesDurable > values.bytesTotal)) {
+    throw badRequest('bytes_durable must be between bytes_verified and bytes_total');
+  }
   return withTransaction(ctx.db, async (client) => {
     const { rows } = await client.query('SELECT * FROM transfers WHERE id = $1 FOR UPDATE', [transferId]);
     if (rows.length === 0) {
       const created = await client.query(
         `INSERT INTO transfers (id, account_id, collection_id, manifest_id, source_device_id, destination_device_id,
-           share_id, state, bytes_total, bytes_verified, files_total, files_verified, error_code, report_version)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+           share_id, state, bytes_total, bytes_verified, files_total, files_verified, error_code, report_version,
+           bytes_durable)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
         [transferId, d.accountId, values.collection, values.manifest, values.source, d.deviceId, values.share, state,
-         values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error, version]);
+         values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error, version,
+         values.bytesDurable]);
       return { status: 201, body: transferJson(created.rows[0]) };
     }
     const row = rows[0];
@@ -506,11 +513,11 @@ async function reportTransfer(ctx: Context): Promise<Reply> {
     }
     const updated = await client.query(
       `UPDATE transfers SET state = $2, bytes_total = $3, bytes_verified = $4, files_total = $5, files_verified = $6,
-         error_code = $7, report_version = $8, updated_at = CASE WHEN state <> $2 THEN now() ELSE updated_at END,
+         error_code = $7, report_version = $8, bytes_durable = $9, updated_at = CASE WHEN state <> $2 THEN now() ELSE updated_at END,
          reported_at = now()
        WHERE id = $1 RETURNING *`,
       [transferId, state, values.bytesTotal, values.bytesVerified, values.filesTotal, values.filesVerified, values.error,
-       version]);
+       version, values.bytesDurable]);
     return { status: 200, body: transferJson(updated.rows[0]) };
   });
 }
@@ -717,7 +724,7 @@ async function createCommand(ctx: Context): Promise<Reply> {
   only(ctx.body, ['type']);
   const transferId = id('transfer', ctx.params[0], 'transfer id');
   const type = text(ctx.body, 'type', 1, 16);
-  if (!(type in COMMAND_APPLIES_TO)) throw badRequest('type must be pause, resume, cancel or retry');
+  if (!Object.hasOwn(COMMAND_APPLIES_TO, type)) throw badRequest('type must be pause, resume, cancel or retry');
   const row = await withTransaction(ctx.db, async (client) => {
     const { rows } = await client.query(
       `SELECT t.state, t.destination_device_id, d.revoked_at FROM transfers t

@@ -18,6 +18,8 @@ export DIBYT_WEB_PORT=$((20000 + RANDOM % 20000))
 export DIBYT_SECRETS_DIR="$WORK/secrets"
 export DIBYT_IMAGE_REPO=dibyt-test DIBYT_TAG=current
 BASE="http://127.0.0.1:$DIBYT_WEB_PORT"
+MIGRATION_FILES=("$ROOT"/apps/cloud/migrations/*.sql)
+SCHEMA=${#MIGRATION_FILES[@]}
 compose() { docker compose -f "$ROOT/docker-compose.yml" "$@"; }
 
 cleanup() {
@@ -62,7 +64,7 @@ step "1. clean install"
 compose build -q
 up
 [[ "$(api GET /health)" == '200 {"status":"ok","version":"0.1.0"}' ]] || fail "health: $(api GET /health)"
-[ "$(migrations)" = 4 ] || fail "expected schema version 4, got $(migrations)"
+[ "$(migrations)" = "$SCHEMA" ] || fail "expected schema version $SCHEMA, got $(migrations)"
 
 step "2. web front end"
 HEADERS="$(curl -s -D - -o "$WORK/index.html" "$BASE/transfers")"
@@ -114,7 +116,7 @@ backup "$WORK/before-upgrade.dump"
 
 compose up -d --wait --wait-timeout 180 cloud > /dev/null 2>&1 || fail "upgrade did not start"
 compose logs cloud | grep -q 'applied migrations: 4' || fail "upgrade did not apply migration 4"
-[ "$(migrations)" = 4 ] || fail "upgrade left schema at $(migrations)"
+[ "$(migrations)" = "$SCHEMA" ] || fail "upgrade left schema at $(migrations)"
 login carol@example.com
 
 restore "$WORK/before-upgrade.dump"

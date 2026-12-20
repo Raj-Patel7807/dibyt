@@ -194,14 +194,19 @@ describe('metadata from agents, shares, transfers, events', () => {
 
     // Transfers reported by the receiving device.
     const transferId = newId('transfer');
-    const report = (state: string, verified: number, version: number) => call(app, 'POST', '/api/v1/agent/transfers', {
+    const report = (state: string, verified: number, version: number, durable?: number) => call(app, 'POST', '/api/v1/agent/transfers', {
       token: aliceDev.credential,
       body: { id: transferId, collection_id: collectionId, manifest_id: v2.id, state, version, bytes_total: 4096,
-              bytes_verified: verified, files_total: 3, files_verified: 0 } });
+              bytes_verified: verified, bytes_durable: durable, files_total: 3, files_verified: 0 } });
     assert.equal((await report('queued', 0, 1)).status, 201);
     assert.equal((await report('connecting', 0, 2)).status, 200);
     assert.equal((await report('transferring', 9999, 3)).status, 400, 'verified bytes cannot exceed the total');
-    assert.equal((await report('transferring', 1024, 3)).status, 200);
+    assert.equal((await report('transferring', 1024, 3, 512)).status, 400, 'durable bytes include the verified ones');
+    assert.equal((await report('transferring', 1024, 3, 9999)).status, 400, 'durable bytes cannot exceed the total');
+    const started = await report('transferring', 1024, 3);
+    assert.equal(started.status, 200);
+    assert.equal(started.body.bytes_durable, null, 'an agent may leave out bytes_durable');
+    assert.equal((await report('transferring', 1024, 4, 2048)).body.bytes_durable, 2048);
     const late = await report('queued', 0, 2);
     assert.equal(late.status, 200, 'an older snapshot that arrives late is accepted but ignored');
     assert.equal(late.body.state, 'transferring');
