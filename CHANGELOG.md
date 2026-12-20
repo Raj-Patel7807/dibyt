@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Product interface
+- New visual identity: a logo made of data blocks, one colour system for light and dark, and the Archivo font, self-hosted.
+- The dashboard is redesigned: side navigation, a block map that shows checked, stored and missing data, measured speed and time left, guided setup, a publish command builder, and tables that become cards on phones.
+- Visitors see a product page at `/`. The share page uses the same design.
+
+### Fixed
+- Agent: the connect timeout is now respected instead of waiting for the operating system.
+- Agent: more workers than the server allows no longer use up retries and fail the transfer.
+- Agent: a transfer that stopped while verifying, or just after a file was moved into place, can be resumed.
+- Agent: collections with more than 10,000 files can be downloaded (up to the manifest limit of 100,000), and large transfers start without a quadratic restore.
+- Agent: `dibyt fetch --json` escapes the destination path.
+- Server: the handshake time limit covers the whole handshake, so a client that sends one byte at a time cannot hold a connection.
+- Cloud sync: progress of a large file is visible before the file is complete (`bytes_durable`, cloud migration 005), and a resume interrupted by a restart is reported as failed.
+- Cloud: an unknown command type such as `constructor` answers 400 instead of 500.
+- Dashboard: the transfers page crashed when an agent did not report the source device; the session ended after signing out and in again; "load more" lost rows; names were missing on accounts with more than 50 items; the "Outgoing" tab was always empty.
+- Default image names and package links point to the right GitHub owner.
+
 ### Release gate (Phase 14)
 - `docs/RELEASE.md`: verdict READY WITH LIMITATIONS for 0.1.0 on Linux x86_64, with the gate evidence, supported platforms, limitations, release checklist, rollback, release notes and troubleshooting.
 - Stale claims removed from the README, architecture overview, plan and build comments (release packaging, agent-cloud sync, share-link downloads and the retry helpers are all implemented).

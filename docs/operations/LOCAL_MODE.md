@@ -56,8 +56,9 @@ same agent home.
 `dibyt-server` reads the settings when it starts; restart it after `dibyt config set`.
 Command-line flags and environment variables (`DIBYT_DATA_PORT`, `DIBYT_DATA_BIND_ADDRESS`,
 `DIBYT_DB_PATH`, `DIBYT_TOKEN_FILE`, `DIBYT_ACCESS_TOKEN`) override the home settings. With
-`--db` or `DIBYT_DB_PATH` the home is not used and the local API starts only with `--api-port`
-(this is how the Docker image runs).
+`--db` or `DIBYT_DB_PATH` the home is not used: the local API starts only with `--api-port`, and cloud
+sync is off (this is how the Docker image and the packaged service run). To use the cloud, run
+`dibyt-server` with a home.
 
 ## 4. Firewall
 

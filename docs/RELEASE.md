@@ -2,8 +2,8 @@
 
 **Verdict: READY WITH LIMITATIONS** (Linux x86_64 and Docker linux/amd64 only).
 
-Nothing has been pushed, tagged or published. A release needs the owner's approval and a green
-CI run on GitHub first (see the checklist in section 5).
+The code is on GitHub and CI passed there on `main` (2026-12-13). Nothing has been tagged or published.
+Changes made after that run need a new green run before a release (see the checklist in section 5).
 
 ## 1. Release gates and evidence
 
@@ -20,7 +20,7 @@ CI run on GitHub first (see the checklist in section 5).
 | Packages | Pass (Phase 12) | Two builds gave identical bytes. Clean install, real transfer and uninstall passed on Ubuntu 22.04 and Debian 12 |
 | Deployment | Pass (Phase 12) | `tests/deploy/compose_test.sh`: fresh install, restart persistence, backup, restore, upgrade from `1cbd07e` and rollback |
 | Performance recorded | Pass | [VALIDATION.md §6](operations/VALIDATION.md#6-measured-performance) |
-| CI on GitHub | **Not run** | Nothing was pushed. All CI jobs were run locally only |
+| CI on GitHub | Pass for `2d04e4d` | All jobs green on `main` on 2026-12-13; the release job runs on tags only. Later commits are checked by the next run |
 
 ## 2. Supported platforms
 
@@ -69,8 +69,8 @@ Node 24 on the host; PostgreSQL 16 in Docker. Each check was limited to 5 minute
 
 ## 5. Release checklist (for the owner)
 
-1. Push `feat/endgame`, open a pull request and wait until every CI job is green on GitHub.
-2. Merge, then tag `v0.1.0`. The release job checks the tag against the version, builds the packages,
+1. Push `main` and wait until every CI job is green on GitHub.
+2. Tag `v0.1.0`. The release job checks the tag against the version, builds the packages,
    adds Sigstore provenance, pushes the images and creates the GitHub release.
 3. Check the release: `sha256sum --check SHA256SUMS` and `gh attestation verify <file> --repo <owner>/dibyt`.
 4. Install the `.deb` on a clean machine and run a publish → fetch between **two machines**

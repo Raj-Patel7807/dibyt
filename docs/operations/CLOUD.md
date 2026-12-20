@@ -88,7 +88,12 @@ They start as `pending`, become `delivered` when the agent fetches them, and onl
 `acknowledged` and then `completed` (or `rejected`, `failed`, `expired`) when the agent says so.
 A command expires 10 minutes after it was created. Revoking a device expires its open commands.
 To resume a download from a server, the agent needs that server's token:
-`dibyt config set source_token_file <file>`.
+`dibyt config set source_token_file <file>`. If `dibyt-server` stops while it runs a resume or retry, the
+command is reported as `failed` at the next start, and you can send it again.
+
+While a transfer is changing, the agent polls every 2 seconds and reports two numbers: `bytes_verified`
+(complete files whose SHA-256 was checked) and `bytes_durable` (also blocks already stored for unfinished
+files). The dashboard draws its progress from both and measures speed from successive reports.
 
 ## Share links
 

@@ -5,7 +5,7 @@
 <h1 align="center">Dibyt</h1>
 
 <p align="center"><b>Move data. Recover by design.</b><br>
-A self-hosted, parallel, resumable file distribution system written in C++20.</p>
+Send folders directly from one computer to another, with downloads that continue where they stopped.</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
@@ -14,7 +14,9 @@ A self-hosted, parallel, resumable file distribution system written in C++20.</p
   <a href="docs/RELEASE.md"><img src="https://img.shields.io/badge/release-0.1.0%20candidate-yellow.svg" alt="Release 0.1.0 candidate"></a>
 </p>
 
----
+<p align="center">
+  <img src="docs/images/dashboard-transfer.png" width="860" alt="A running transfer in the Dibyt dashboard: checked blocks in teal, stored blocks in amber, missing blocks in grey, with speed and controls">
+</p>
 
 ## Contents
 
@@ -73,7 +75,7 @@ Dibyt has two optional halves:
 | **Local HTTP API** | Loopback-only JSON API inside `dibyt-server`: status, collections, transfers, pause, cancel |
 | **Cloud control plane** | Accounts, devices with online status, collection metadata (totals only), share links, transfer history, activity and audit log |
 | **Share links** | Expiry, download limit, view-only, login required, revoke. Receivers need no account: `dibyt fetch --share <link>` downloads **directly from the publisher**, never through the cloud |
-| **Web dashboard** | Overview, devices, collections, share links, transfers with live controls, activity log and settings. Responsive, keyboard-friendly, light and dark themes |
+| **Web dashboard** | Product page, overview, devices, collections, share links, activity log and settings. Transfers show live progress block by block (checked, stored, missing), measured speed, time left and controls. Works on phones, with a keyboard, and in light and dark themes |
 | **Packaging** | Reproducible Linux `.tar.gz` and `.deb`, Docker images, and a Compose stack for the cloud |
 
 ### Partial
@@ -89,11 +91,14 @@ Dibyt has two optional halves:
 
 ## Screenshots
 
-Real captures of the dashboard served by the cloud (a fresh account, so the lists are empty):
+Real captures of the dashboard served by the cloud, with two linked agents and sample files. The running
+download was slowed to 1.5 MB/s so that it could be captured.
 
-| Overview | Sign in |
+| Overview | Collection and its share links |
 |---|---|
-| ![Dashboard overview](docs/images/dashboard-overview.png) | ![Sign in page](docs/images/dashboard-sign-in.png) |
+| ![Overview with a running, a paused and a completed transfer](docs/images/dashboard-overview.png) | ![A collection with a share link, versions and details](docs/images/dashboard-collection.png) |
+| **Product page** | **Sign in** |
+| ![Product page shown to visitors](docs/images/landing.png) | ![Sign in page](docs/images/dashboard-sign-in.png) |
 
 There is no public live demo.
 
@@ -181,7 +186,7 @@ legacy/cn-project/  the original Computer Networks course project (kept unchange
 ### Build and test
 
 ```bash
-git clone <repository-url> dibyt && cd dibyt
+git clone https://github.com/Raj-Patel7807/dibyt.git && cd dibyt
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
@@ -251,6 +256,7 @@ See [Docker and deployment](#docker-and-deployment).
 | | `api_port` | `9081` | Local HTTP API (always on 127.0.0.1) |
 | | `advertise_endpoint` | empty | `host:port` that share receivers should connect to |
 | | `api_origins` | `http://127.0.0.1:3000,...` | Browser pages allowed to call the local API |
+| | `source_token_file` | empty | Token used when the website resumes a download from a server |
 | `dibyt-server` environment | `DIBYT_DATA_BIND_ADDRESS`, `DIBYT_DATA_PORT`, `DIBYT_DB_PATH`, `DIBYT_TOKEN_FILE` | | Same settings for service and container use ([example](deploy/compose/config/dibyt.env)) |
 | `dibyt fetch` | `DIBYT_ACCESS_TOKEN` or `--token-file` | | Token for a self-hosted server |
 | Cloud environment | `DATABASE_URL` / `DATABASE_URL_FILE`, `DATABASE_PASSWORD_FILE` | required | PostgreSQL connection; secrets can come from files |
@@ -393,7 +399,6 @@ the evidence is in [RELEASE.md](docs/RELEASE.md).
   - A symlink-swap race on the publisher, which needs write access to the published folder.
   - A local token can read every collection on its agent.
 - **Not yet done:**
-  - GitHub Actions has not run on GitHub;
   - no transfer between two physical machines;
   - no low-memory or permission-denied tests.
 
@@ -421,6 +426,6 @@ the evidence is in [RELEASE.md](docs/RELEASE.md).
 ## License and acknowledgements
 
 Dibyt is licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE).
-Third-party components (SQLite, public domain; nlohmann/json, MIT; OpenSSL, Apache-2.0; and the
-npm packages of the cloud and dashboard) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Third-party components (SQLite, public domain; nlohmann/json, MIT; OpenSSL, Apache-2.0; the Archivo
+font, OFL-1.1; and the npm packages of the cloud and dashboard) are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Dibyt started as a Computer Networks course project, preserved in [legacy/cn-project](legacy/cn-project/README.md).
